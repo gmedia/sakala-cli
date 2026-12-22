@@ -128,8 +128,7 @@ fn a_refused_variable_shows_the_apis_own_message() {
             "key": "NODE_OPTIONS",
             "errors": { "key": [message] }
         }),
-    )
-    .unchecked();
+    );
     sandbox.on("POST", &path(), [refused.clone()]).on(
         "DELETE",
         &format!("{}/30", path()),
