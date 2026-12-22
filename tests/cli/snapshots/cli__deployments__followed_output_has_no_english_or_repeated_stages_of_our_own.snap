@@ -5,6 +5,7 @@ expression: "sandbox.run(&[\"deploy\", PROJECT]).stdout"
 ==> menyalakan aplikasi
   * Memakai image deployment sebelumnya, tanpa build.
   * Something this version does not know.
+  * Dijalankan sebagai container, bukan file statis (custom_commands).
   | [docker-run] 9df2c95e14a3
   | [runtime] Deployment succeeded.
 Deployment #13 berhasil.

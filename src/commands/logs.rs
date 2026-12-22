@@ -128,8 +128,15 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     }
 
     let limit = usize::from(args.limit.unwrap_or(DEFAULT_BUILD_LINES));
+    // On an older API the build can be far behind the lines of the app.
+    let per_page = if build_only {
+        LOG_LINES_PER_PAGE
+    } else {
+        limit.min(LOG_LINES_PER_PAGE)
+    };
     let (lines, more, _) = follow::newest(
         limit,
+        per_page,
         |line| !build_only || follow::is_build_line(line),
         |per_page, cursor| {
             let filter = follow::deployment_log_filter("desc", per_page, process, build_only);
@@ -181,6 +188,7 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     let limit = usize::from(args.limit.unwrap_or(DEFAULT_RUNTIME_LINES));
     let (lines, more, meta) = follow::newest(
         limit,
+        limit.min(LOG_LINES_PER_PAGE),
         |_| true,
         |per_page, cursor| search(since.map(|since| since.to_string()), per_page, cursor),
     )?;

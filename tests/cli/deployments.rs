@@ -140,7 +140,15 @@ fn followed_output_has_no_english_or_repeated_stages_of_our_own() {
             "deployment.jenis.baru",
             "Something this version does not know.",
         ),
-        typed_event(6, "deployment.succeeded", "Deployment succeeded."),
+        with(
+            typed_event(
+                6,
+                "deployment.static_files.skipped",
+                "This deployment runs as a container, not as static files (custom_commands).",
+            ),
+            json!({ "metadata": { "reason": "custom_commands" } }),
+        ),
+        typed_event(7, "deployment.succeeded", "Deployment succeeded."),
     ];
     let lines = vec![
         build_line(1, "[docker-run] 9df2c95e14a3"),

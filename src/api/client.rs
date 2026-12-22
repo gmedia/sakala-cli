@@ -1,5 +1,6 @@
 //! Sending requests: headers, redirects, timeouts, retries, and errors.
 
+use std::cell::Cell;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -107,6 +108,8 @@ pub struct Client<'a> {
     token: Token,
     clock: &'a dyn Clock,
     notes: Notes<'a>,
+    /// The user knows that the server is slow; until it answers in time again.
+    slow_noted: Cell<bool>,
 }
 
 impl<'a> Client<'a> {
@@ -138,6 +141,7 @@ impl<'a> Client<'a> {
             token,
             clock,
             notes,
+            slow_noted: Cell::new(false),
         }
     }
 
@@ -172,10 +176,8 @@ impl<'a> Client<'a> {
             .with_max_times(MAX_RETRIES)
             .with_jitter()
             .build();
-        let mut number = 0;
         loop {
-            number += 1;
-            let outcome = self.attempt(request, number);
+            let outcome = self.attempt(request);
             let (transient, retry_after) = match &outcome {
                 Ok(reply) => (is_transient(reply.status), self.retry_after(reply)),
                 Err(error) => (error.transient, None),
@@ -211,11 +213,7 @@ impl<'a> Client<'a> {
 
     /// The exchange runs on a thread of its own, so this one can tell the user
     /// when it takes long.
-    fn attempt(
-        &self,
-        request: &Request<'_>,
-        number: usize,
-    ) -> std::result::Result<Reply, TransportError> {
+    fn attempt(&self, request: &Request<'_>) -> std::result::Result<Reply, TransportError> {
         let url = self.base.endpoint(&request.segments, &request.query);
         let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
             .expect("a parsed token is plain ASCII");
@@ -235,12 +233,15 @@ impl<'a> Client<'a> {
         thread::scope(|scope| {
             scope.spawn(move || sender.send(exchange(agent, builder, body)));
             let mut outcome = receiver.recv_timeout(self.clock.patience_with_a_request());
-            if matches!(outcome, Err(RecvTimeoutError::Timeout)) {
-                self.say(&match number {
-                    1 => "Server belum menjawab, masih ditunggu.".to_owned(),
-                    _ => format!("Server belum menjawab, masih ditunggu (percobaan ke-{number})."),
-                });
+            let is_slow = matches!(outcome, Err(RecvTimeoutError::Timeout));
+            // Once per slow spell: a follow sends many requests.
+            if is_slow && !self.slow_noted.replace(is_slow) {
+                self.say("Server belum menjawab, masih ditunggu.");
+            }
+            if is_slow {
                 outcome = receiver.recv().map_err(RecvTimeoutError::from);
+            } else {
+                self.slow_noted.set(false);
             }
             outcome.expect("the exchange always has an outcome")
         })

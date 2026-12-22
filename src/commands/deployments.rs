@@ -437,8 +437,15 @@ impl ProgressPrinter {
                 let kind = event.kind.as_deref().unwrap_or_default();
                 let message = match labels::event(kind) {
                     EventText::Covered => return Ok(()),
-                    EventText::Known(text) => text,
-                    EventText::Unknown => &event.message,
+                    EventText::Known(text) => match event
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata["reason"].as_str())
+                    {
+                        Some(reason) => format!("{} ({reason}).", text.trim_end_matches('.')),
+                        None => text.to_owned(),
+                    },
+                    EventText::Unknown => event.message,
                 };
                 let tone = match event.level.as_str() {
                     "error" => Tone::Bad,

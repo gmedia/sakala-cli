@@ -277,23 +277,17 @@ pub fn deployment_log_filter(
 /// returns them oldest first, and whether older ones were left out.
 pub fn newest(
     limit: usize,
+    per_page: usize,
     keep: impl Fn(&Value) -> bool,
     fetch: impl Fn(usize, Option<&str>) -> Result<CursorPage>,
 ) -> Result<(Vec<Value>, bool, Value)> {
-    let mut per_page = limit.min(LOG_LINES_PER_PAGE);
     let mut lines = Vec::new();
     let mut cursor: Option<String> = None;
     let mut first_meta = None;
     let more = loop {
         let page = fetch(per_page, cursor.as_deref())?;
         first_meta.get_or_insert(page.meta);
-        let received = page.items.len();
-        let before = lines.len();
         lines.extend(page.items.into_iter().filter(&keep));
-        if lines.len() - before < received {
-            // The lines asked for can be far behind the others.
-            per_page = LOG_LINES_PER_PAGE;
-        }
         if lines.len() >= limit {
             break lines.len() > limit || page.next_cursor.is_some();
         }

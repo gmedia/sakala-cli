@@ -15,7 +15,8 @@ use serde_json::Value;
 use crate::error::{CliError, Result, code};
 use crate::{text, token};
 
-const CELL_MAX: usize = 60;
+/// A slug, at most 63 characters, has to fit whole: people copy it.
+const CELL_MAX: usize = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {

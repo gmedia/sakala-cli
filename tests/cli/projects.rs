@@ -46,8 +46,17 @@ fn projects_reads_every_page_and_drops_repeats() {
 fn projects_show_the_slug_when_the_api_sends_it() {
     let sandbox = Sandbox::new();
     let named = with(listed_project(), json!({ "slug": "toko-kopi" }));
-    sandbox.get("/projects", [Reply::new(200, page(vec![named], 1, 1))]);
+    let longest = "a".repeat(63);
+    let long = with(listed_project(), json!({ "slug": longest }));
+    sandbox.get(
+        "/projects",
+        [
+            Reply::new(200, page(vec![named], 1, 1)),
+            Reply::new(200, page(vec![long], 1, 1)),
+        ],
+    );
     assert_snapshot!(sandbox.run(&["projects"]).stdout);
+    assert!(sandbox.run(&["projects"]).stdout.contains(&longest));
 }
 
 #[test]
@@ -144,6 +153,8 @@ fn status_works_by_id_from_the_environment_and_without_uptime() {
     let output = sandbox.run(&["status"]);
     assert_eq!(output.exit, Some(0), "{}", output.transcript());
     assert!(!output.stdout.contains("Uptime"));
+    // The project once, uptime once.
+    assert_eq!(sandbox.seen().len(), 2);
 }
 
 #[test]

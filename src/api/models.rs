@@ -143,6 +143,7 @@ pub struct DeploymentEvent {
     pub kind: Option<String>,
     pub level: String,
     pub message: String,
+    pub metadata: Option<Value>,
 }
 
 /// A build log line or a runtime log line.

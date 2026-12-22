@@ -258,13 +258,13 @@ fn an_older_api_does_not_bury_the_build_log_under_the_app() {
     assert_eq!(shown.len(), 3, "{}", output.transcript());
     assert_eq!(shown[0]["message"], "npm ci");
     assert_eq!(shown[2]["message"], "[docker-run] 9df2");
-    // Once a page turns out to be mixed, the next ones are as large as allowed.
+    // As large as allowed: the build can be far behind the app.
     let sizes: Vec<_> = sandbox
         .seen_on("GET", &deployment_path(12, "/logs"))
         .iter()
         .map(|seen| seen.query["per_page"].clone())
         .collect();
-    assert_eq!(sizes, ["3", "200", "200"]);
+    assert_eq!(sizes, ["200", "200", "200"]);
 }
 
 #[test]

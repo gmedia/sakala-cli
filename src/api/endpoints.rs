@@ -134,8 +134,11 @@ impl Client<'_> {
         data(self.get(&["projects", project], Vec::new())?)
     }
 
+    /// Not found when the server has uptime turned off; the project itself was
+    /// read before, so there is no need to look for it again.
     pub fn uptime(&self, project: &str) -> Result<Value> {
-        data(self.get(&["projects", project, "uptime"], Vec::new())?)
+        let segments = ["projects", project, "uptime"];
+        data(self.send(&Request::new(Method::GET, &segments))?)
     }
 
     /// Deployments newest first, page by page, until `visit` returns `false`.
