@@ -1,6 +1,6 @@
 //! The real executable: process environment, streams, and exit codes.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 
 fn sakala(args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
@@ -62,9 +62,14 @@ fn a_proxy_that_hangs_up_is_tried_again() {
     let counter = std::sync::Arc::clone(&attempts);
     std::thread::spawn(move || {
         for connection in proxy.incoming() {
-            // Read the CONNECT first: closing with unread data is a reset.
-            let _ = connection.unwrap().read(&mut [0; 1024]);
+            // Before it is closed, or the CLI could be done first.
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // The whole CONNECT, which comes in pieces: closing with unread data
+            // is a reset instead of a proxy that hangs up.
+            BufReader::new(connection.unwrap())
+                .lines()
+                .take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty()))
+                .for_each(drop);
         }
     });
     let token = format!("skl_pat_{}{}", "Contoh0123".repeat(4), "0badcafe");

@@ -108,7 +108,7 @@ pub struct Client<'a> {
     token: Token,
     clock: &'a dyn Clock,
     notes: Notes<'a>,
-    /// The user knows that the server is slow; until it answers in time again.
+    /// The user was told that the server is slow.
     slow_noted: Cell<bool>,
 }
 
@@ -234,14 +234,12 @@ impl<'a> Client<'a> {
             scope.spawn(move || sender.send(exchange(agent, builder, body)));
             let mut outcome = receiver.recv_timeout(self.clock.patience_with_a_request());
             let is_slow = matches!(outcome, Err(RecvTimeoutError::Timeout));
-            // Once per slow spell: a follow sends many requests.
-            if is_slow && !self.slow_noted.replace(is_slow) {
+            // Once per command: a follow sends many requests.
+            if is_slow && !self.slow_noted.replace(true) {
                 self.say("Server belum menjawab, masih ditunggu.");
             }
             if is_slow {
                 outcome = receiver.recv().map_err(RecvTimeoutError::from);
-            } else {
-                self.slow_noted.set(false);
             }
             outcome.expect("the exchange always has an outcome")
         })

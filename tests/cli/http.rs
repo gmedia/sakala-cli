@@ -95,13 +95,14 @@ fn a_slow_request_says_that_it_is_still_waiting() {
     }
 }
 
-/// `projects` reads three pages here: slow, slow, slow.
+/// `projects` reads three pages here: slow, fast, slow.
 #[test]
 fn a_server_that_stays_slow_is_mentioned_once() {
     let mut sandbox = Sandbox::new();
     sandbox.slow_after = Duration::from_millis(100);
-    let slow = Reply::new(200, page(vec![], 1, 3)).after(Duration::from_millis(1000));
-    sandbox.get("/projects", [slow]);
+    let fast = Reply::new(200, page(vec![], 1, 3));
+    let slow = fast.clone().after(Duration::from_millis(1000));
+    sandbox.get("/projects", [slow.clone(), fast, slow]);
     let output = sandbox.run(&["projects"]);
     assert_eq!(sandbox.seen().len(), 3);
     assert_eq!(output.stderr.matches("masih ditunggu").count(), 1);
