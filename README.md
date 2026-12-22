@@ -93,7 +93,9 @@ Perintah, pilihan, dan bentuk JSON masih bisa berubah sampai versi 1.0.
 
 ## Jaga tokennya
 
-Perlakukan token seperti secret aplikasinya. API memang tidak pernah mengirim nilai secret ke token. Tetapi token yang punya scope `variables:write` dan `deploy` sekaligus bisa mengubah cara aplikasi berjalan, jadi pemegangnya bisa memengaruhi aplikasi yang memegang secret itu. Beri setiap token scope sesedikit mungkin, dan cabut yang tidak dipakai.
+Perlakukan token seperti secret aplikasinya. API memang tidak pernah mengirim nilai secret ke token. Tetapi pemegang token dengan scope `variables:write` dan `deploy` bisa memengaruhi aplikasi yang berjalan dengan secret itu, misalnya dengan mengganti alamat layanan yang dihubunginya. Untuk CI yang hanya men-deploy, buat token tanpa `variables:write`. Kalau token bocor, cabut, lalu ganti juga secret project-nya.
+
+Token juga tidak bisa mengatur variabel yang menentukan apa yang dijalankan, misalnya `RAILPACK_*` dan `NODE_OPTIONS`. Ubah yang seperti itu di Console.
 
 CLI menyimpan token di file config yang hanya bisa dibaca akunmu:
 

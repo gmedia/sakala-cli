@@ -118,10 +118,16 @@ fn set_replaces_an_existing_variable_and_keeps_its_kind() {
 #[test]
 fn a_refused_variable_shows_the_apis_own_message() {
     let sandbox = sandbox();
-    let message = "Variabel NODE_OPTIONS mengatur cara aplikasi dijalankan. Ubah di Console.";
+    let message = "Variabel NODE_OPTIONS menentukan apa yang dijalankan aplikasi, jadi tidak \
+                   bisa diubah lewat token. Ubah di Console.";
     let refused = Reply::new(
         422,
-        json!({ "message": message, "code": "VARIABLE_CONTROLS_EXECUTION" }),
+        json!({
+            "message": message,
+            "code": "TOKEN_VARIABLE_RESERVED",
+            "key": "NODE_OPTIONS",
+            "errors": { "key": [message] }
+        }),
     )
     .unchecked();
     sandbox.on("POST", &path(), [refused.clone()]).on(
@@ -135,7 +141,7 @@ fn a_refused_variable_shows_the_apis_own_message() {
     ] {
         let output = sandbox.run(&args);
         assert_eq!(output.exit, Some(1));
-        assert!(output.stderr.contains(message), "{}", output.stderr);
+        assert_eq!(output.stderr, format!("Gagal: {message}\n"));
     }
     // Not repeated: a write without an Idempotency-Key is sent once.
     assert_eq!(sandbox.seen_on("POST", &path()).len(), 1);
