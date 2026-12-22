@@ -156,3 +156,15 @@ fn names_cannot_drive_the_terminal() {
     assert_eq!(output.json(), json!([hostile]));
     assert!(!output.stdout.contains(['\u{1b}', '\u{9b}', '\u{202e}']));
 }
+
+#[test]
+fn status_survives_an_uptime_failure() {
+    let sandbox = Sandbox::new();
+    sandbox.get(&project_path(""), [Reply::ok(project())]).get(
+        &project_path("/uptime"),
+        [Reply::error(500, "Server Error").unchecked()],
+    );
+    let output = sandbox.run(&["status", PROJECT]);
+    assert_eq!(output.exit, Some(0));
+    assert!(output.stdout.contains("sedang tidak bisa dibaca"));
+}

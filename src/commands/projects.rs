@@ -11,6 +11,7 @@ use crate::labels;
 use crate::output::Tone;
 
 const UUID_TEXT_LENGTH: usize = 36;
+const SLUG_MAX_LENGTH: usize = 80;
 const SHORT_SHA_LENGTH: usize = 7;
 const SECONDS_PER_MINUTE: i64 = 60;
 
@@ -22,10 +23,24 @@ pub fn parse_uuid(raw: &str) -> Option<String> {
         .map(|id| id.to_string())
 }
 
+fn is_slug(raw: &str) -> bool {
+    (1..=SLUG_MAX_LENGTH).contains(&raw.len())
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Turns the slug or ID a user typed into an ID.
+///
+/// Anything else is neither sent nor repeated: in the project's place there may
+/// be a `KEY=VALUE` or a pasted token.
 pub fn resolve(client: &Client<'_>, reference: &str) -> Result<String> {
     if let Some(id) = parse_uuid(reference) {
         return Ok(id);
+    }
+    if !is_slug(reference) {
+        return Err(
+            CliError::usage("Yang ditulis di tempat project bukan slug atau ID project.")
+                .hint("Slug hanya berisi huruf, angka, dan `-`. Lihat alamat project di Console."),
+        );
     }
     client.project_id_by_slug(reference)?.ok_or_else(|| {
         CliError::new(
@@ -123,8 +138,11 @@ pub fn status(app: &mut App<'_>, args: &ProjectArgs) -> Result<()> {
             ),
         ));
     }
-    if let Some(uptime) = uptime(&client, &id)? {
-        fields.push(("Uptime", uptime));
+    // An extra: without it the rest of the status is still worth showing.
+    match uptime(&client, &id) {
+        Ok(Some(uptime)) => fields.push(("Uptime", uptime)),
+        Ok(None) => {}
+        Err(_) => fields.push(("Uptime", "sedang tidak bisa dibaca".to_owned())),
     }
     app.ui.fields(&fields)?;
     if project.redeploy_required {

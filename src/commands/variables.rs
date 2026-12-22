@@ -90,6 +90,12 @@ pub fn get(app: &mut App<'_>, args: &EnvKeyArgs) -> Result<()> {
 }
 
 pub fn set(app: &mut App<'_>, args: &EnvSetArgs) -> Result<()> {
+    if args.second.is_some() && args.first.contains('=') {
+        return Err(
+            CliError::usage("Satu perintah hanya mengatur satu variabel.")
+                .hint("Pakai `sakala env set PROJECT KEY=VALUE`, sekali untuk tiap variabel."),
+        );
+    }
     let (reference, assignment) = app.project_and_last(&args.first, args.second.as_deref())?;
     // The value is never part of an error: it may be a secret.
     let Some((key, value)) = assignment.split_once('=') else {

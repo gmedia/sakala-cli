@@ -44,6 +44,8 @@ pub mod code {
     pub const DEPLOYMENT_CANCELLED: &str = "DEPLOYMENT_CANCELLED";
     pub const VARIABLE_NOT_FOUND: &str = "VARIABLE_NOT_FOUND";
     pub const SECRET_NOT_READABLE: &str = "SECRET_NOT_READABLE";
+    /// The deployment exists; only watching it ended early.
+    pub const FOLLOW_INTERRUPTED: &str = "FOLLOW_INTERRUPTED";
     pub const RUNTIME_LOGS_DISABLED: &str = "RUNTIME_LOGS_DISABLED";
     pub const TOKEN_SCOPE_MISSING: &str = "TOKEN_SCOPE_MISSING";
     pub const LOG_SEARCH_TOO_BROAD: &str = "LOG_SEARCH_TOO_BROAD";
@@ -63,6 +65,8 @@ pub struct CliError {
     pub hints: Vec<String>,
     /// The reader of our output went away; nothing is left to report.
     pub broken_pipe: bool,
+    /// The server or the network may answer the same request later.
+    pub transient: bool,
 }
 
 pub type Result<T> = std::result::Result<T, CliError>;
@@ -77,6 +81,7 @@ impl CliError {
             details: Box::default(),
             hints: Vec::new(),
             broken_pipe: false,
+            transient: false,
         }
     }
 

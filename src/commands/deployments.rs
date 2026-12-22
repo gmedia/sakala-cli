@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::projects::{parse_uuid, resolve, short_commit};
 use crate::api::Client;
 use crate::api::models::{Deployment, DeploymentEvent, LogLine, Project, view};
-use crate::app::App;
+use crate::app::{App, env};
 use crate::cli::{DeployArgs, DeploymentsArgs, RedeployArgs, RollbackArgs};
 use crate::error::{CliError, Exit, Result, code};
 use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, Progress};
@@ -124,21 +124,25 @@ fn describe_trigger(deployment: &Deployment) -> String {
     }
 }
 
+/// `12` or `#12`.
+fn parse_sequence(raw: &str) -> Option<i64> {
+    raw.strip_prefix('#')
+        .unwrap_or(raw)
+        .parse()
+        .ok()
+        .filter(|sequence| *sequence > 0)
+}
+
 /// A deployment by its number (`12`, `#12`) or its ID.
 pub fn find_deployment(client: &Client<'_>, project: &str, reference: &str) -> Result<Value> {
     if let Some(id) = parse_uuid(reference) {
         return client.deployment(project, &id);
     }
-    let number = reference.strip_prefix('#').unwrap_or(reference);
-    let sequence = number
-        .parse()
-        .ok()
-        .filter(|sequence: &i64| *sequence > 0)
-        .ok_or_else(|| {
-            CliError::usage(format!(
-                "`{reference}` bukan nomor atau ID deployment. Contoh: 12"
-            ))
-        })?;
+    let sequence = parse_sequence(reference).ok_or_else(|| {
+        CliError::usage(format!(
+            "`{reference}` bukan nomor atau ID deployment. Contoh: 12"
+        ))
+    })?;
     client
         .deployment_by_sequence(project, sequence)?
         .ok_or_else(|| {
@@ -152,11 +156,12 @@ pub fn find_deployment(client: &Client<'_>, project: &str, reference: &str) -> R
 }
 
 pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
-    let reference = app.project_reference(args.project.project.as_deref())?;
+    let (project, deployment) = rollback_arguments(app, args);
+    let reference = app.project_reference(project)?;
     let client = app.connect()?;
     let id = resolve(&client, &reference)?;
     let project: Project = view(&client.project(&id)?)?;
-    let target = match &args.deployment {
+    let target = match deployment {
         Some(deployment) => view(&find_deployment(&client, &id, deployment)?)?,
         None => previous_deployment(&client, &id, &project)?,
     };
@@ -177,6 +182,24 @@ pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
     }
     let created = client.rollback(&id, &target.id, &new_idempotency_key())?;
     finish(app, &client, &id, &created, args.follow.no_follow)
+}
+
+/// `[PROJECT] [DEPLOYMENT]`. With `SAKALA_PROJECT` set, a single number or ID is
+/// the deployment.
+fn rollback_arguments<'b>(
+    app: &App<'_>,
+    args: &'b RollbackArgs,
+) -> (Option<&'b str>, Option<&'b str>) {
+    let project = args.project.project.as_deref();
+    let deployment = args.deployment.as_deref();
+    let names_deployment = |raw: &str| parse_sequence(raw).is_some() || parse_uuid(raw).is_some();
+    if deployment.is_none()
+        && app.env(env::PROJECT).is_some()
+        && project.is_some_and(names_deployment)
+    {
+        return (None, project);
+    }
+    (project, deployment)
 }
 
 fn confirm(app: &mut App<'_>, question: &str) -> Result<()> {
@@ -200,26 +223,38 @@ fn confirm(app: &mut App<'_>, question: &str) -> Result<()> {
     }
 }
 
-/// The newest deployment that can be rolled back to and is older than what runs
-/// now. After a rollback, "what runs now" is the deployment it went back to, so
-/// a second rollback goes further back instead of returning to the version the
-/// first one left.
+/// The newest deployment that can be rolled back to and is older than the
+/// version that runs now.
+///
+/// A rollback is itself a deployment, and can be the target of another one. The
+/// version that runs is found by following them back to the deployment that was
+/// built; otherwise a second rollback could return to the version the first one
+/// left.
 fn previous_deployment(client: &Client<'_>, id: &str, project: &Project) -> Result<Deployment> {
-    let active = active_deployment(client, id, project)?;
     let no_target = |message: &str| {
         CliError::failure(code::NO_ROLLBACK_TARGET, message)
             .hint("Pilih tujuannya sendiri: `sakala rollback PROJECT NOMOR`.")
     };
-    let running = match &active.rollback {
-        Some(rollback) => rollback.target_sequence.ok_or_else(|| {
-            no_target("Deployment yang berjalan hasil rollback ke deployment yang sudah dihapus.")
-        })?,
-        None => active.sequence,
-    };
+    let mut running = active_deployment(client, id, project)?;
+    while let Some(rollback) = &running.rollback {
+        let source = rollback.target_deployment_id.as_deref().ok_or_else(|| {
+            no_target(
+                "Asal versi yang sedang berjalan sudah dihapus, jadi tujuannya tidak bisa ditebak.",
+            )
+        })?;
+        let source: Deployment = view(&client.deployment(id, source)?)?;
+        // A rollback always goes to an older deployment; this also ends the loop.
+        if source.sequence >= running.sequence {
+            return Err(no_target(
+                "Riwayat rollback project ini tidak bisa diikuti.",
+            ));
+        }
+        running = source;
+    }
     let mut target = None;
     client.each_deployment(id, |deployment| {
         let deployment: Deployment = view(&deployment)?;
-        let found = deployment.rollback_target.is_some() && deployment.sequence < running;
+        let found = deployment.rollback_target.is_some() && deployment.sequence < running.sequence;
         if found {
             target = Some(deployment);
         }
@@ -281,13 +316,36 @@ fn finish(
             Ok(())
         }
     })
-    .map_err(|error| {
-        error.hint(format!(
-            "Deployment #{} tetap berjalan di server. Cek hasilnya dengan `sakala status`.",
-            deployment.sequence
-        ))
-    })?;
+    .map_err(|error| interrupted(error, &deployment))?;
     report_result(app, &last)
+}
+
+/// The deployment goes on without us. A script needs to know that it exists, or
+/// it would deploy again.
+fn interrupted(mut error: CliError, deployment: &Deployment) -> CliError {
+    if error.broken_pipe {
+        return error;
+    }
+    if error.transient {
+        error.code = Some(code::FOLLOW_INTERRUPTED.to_owned());
+    }
+    error
+        .details
+        .insert("deployment_id".to_owned(), deployment.id.clone().into());
+    error
+        .details
+        .insert("deployment_sequence".to_owned(), deployment.sequence.into());
+    error.hint(format!(
+        "Deployment #{} tetap berjalan di server. Cek hasilnya dengan `sakala status`.",
+        deployment.sequence
+    ))
+}
+
+pub fn note_reconnecting(ui: &mut Ui<'_>) -> Result<()> {
+    ui.note(
+        Tone::Warning,
+        "Server belum menjawab. Dicoba terus sampai 5 menit; Ctrl+C untuk berhenti.",
+    )
 }
 
 fn report_result(app: &mut App<'_>, last: &Value) -> Result<()> {
@@ -353,6 +411,7 @@ impl ProgressPrinter {
                 let line: LogLine = view(line)?;
                 ui.line(Tone::Plain, &format!("  | {}", line.message))
             }
+            Progress::Reconnecting => note_reconnecting(ui),
             Progress::LogsUnavailable => ui.note(
                 Tone::Warning,
                 "Token ini tidak punya izin membaca log (logs:read); hanya tahapannya yang tampil.",

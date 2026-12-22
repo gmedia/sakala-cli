@@ -104,6 +104,7 @@ pub struct Actor {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Rollback {
+    pub target_deployment_id: Option<String>,
     pub target_sequence: Option<i64>,
 }
 

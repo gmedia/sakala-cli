@@ -79,6 +79,8 @@ Simpan token sebagai secret CI, lalu berikan lewat `SAKALA_TOKEN`. Token itu dip
 
 Dengan `--json`, stdout berisi data API apa adanya, sesuai [kontrak Token API](https://github.com/gmedia/sakala-api/blob/main/docs/TOKEN_API.md). `deploy --json` mencetak deployment setelah selesai, dan `logs --follow --json` mencetak satu object per baris (NDJSON). Error ditulis ke stderr sebagai `{"error":{"code","message","http_status"}}`, kadang dengan `details`.
 
+Kalau server tidak menjawab di tengah deployment, CLI menunggunya sampai 5 menit. Setelah itu ia berhenti dengan `code` `FOLLOW_INTERRUPTED`, dan `details` menyebut `deployment_id` serta `deployment_sequence`. Deployment-nya tetap berjalan, jadi periksa dulu sebelum men-deploy lagi.
+
 | Kode keluar | Arti |
 | --- | --- |
 | 0 | Berhasil |
@@ -131,6 +133,7 @@ Untuk Sakala yang dipasang sendiri, sebut alamat API-nya saat login: `sakala log
 | `SAKALA_PROJECT` | Project bila tidak ditulis |
 | `SAKALA_CONFIG_DIR` | Folder config |
 | `NO_COLOR` | Mematikan warna |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy HTTP atau SOCKS yang dipakai, dan pengecualiannya |
 
 ## Berkontribusi
 

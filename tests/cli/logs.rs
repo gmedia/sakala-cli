@@ -269,3 +269,24 @@ fn runtime_filters_do_not_apply_to_build_logs() {
     }
     assert!(sandbox.seen().is_empty());
 }
+
+#[test]
+fn following_never_reaches_past_since_and_outlasts_an_outage() {
+    let mut sandbox = Sandbox::new();
+    sandbox.stop_after_sleeps = Some(6);
+    let mut first = runtime_page(vec![], None, UNTIL);
+    first["meta"]["window"]["since"] = json!("2026-12-22T03:09:55.000000Z");
+    let line = runtime_line(20, "2026-12-22T03:10:03.000000Z", "baru");
+    let mut replies = vec![Reply::new(200, first)];
+    let down = Reply::error(502, "Bad Gateway").unchecked();
+    replies.extend(std::iter::repeat_n(down, 4));
+    replies.push(Reply::new(200, runtime_page(vec![line], None, UNTIL)));
+    sandbox.get(&runtime(), replies);
+    let output = sandbox.run(&["logs", PROJECT, "-f", "--since", "5s"]);
+    assert_eq!(output.exit, None, "{}", output.transcript());
+    assert_eq!(output.stdout.matches("baru").count(), 1);
+    assert!(output.stderr.contains("Server belum menjawab"));
+    for seen in &sandbox.seen()[1..] {
+        assert_eq!(seen.query["since"], "2026-12-22T03:09:55Z");
+    }
+}

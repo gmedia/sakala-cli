@@ -2,7 +2,7 @@ use insta::assert_snapshot;
 use serde_json::{Value, json};
 
 use crate::support::fixtures::{PROJECT, project_path, secret, variable, with};
-use crate::support::{Reply, Sandbox};
+use crate::support::{Reply, Sandbox, token};
 
 fn path() -> String {
     project_path("/environment-variables")
@@ -185,4 +185,22 @@ fn a_value_without_a_name_is_never_repeated() {
     let output = sandbox.run(&["env", "set", PROJECT, "nilai-rahasia"]);
     assert_eq!(output.exit, Some(2));
     assert!(!output.transcript().contains("nilai-rahasia"));
+}
+
+/// `KEY=VALUE KEY=VALUE`, as other CLIs take it: the first is not a project.
+#[test]
+fn an_assignment_in_the_projects_place_is_neither_sent_nor_repeated() {
+    let mut sandbox = sandbox();
+    sandbox.env.insert("SAKALA_PROJECT".into(), PROJECT.into());
+    for args in [
+        &["env", "set", "DB_PASSWORD=rahasia", "MODE=x"][..],
+        &["env", "get", "DB_PASSWORD=rahasia", "MODE"],
+        &["status", "DB_PASSWORD=rahasia"],
+        &["deploy", &token()],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.exit, Some(2), "{args:?}");
+        assert!(!output.transcript().contains("rahasia"));
+    }
+    assert!(sandbox.seen().is_empty());
 }

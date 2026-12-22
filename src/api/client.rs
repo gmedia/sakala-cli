@@ -137,7 +137,10 @@ impl<'a> Client<'a> {
     /// Sends the request and returns its JSON body, `null` for `204`.
     pub fn send(&self, request: &Request<'_>) -> Result<Value> {
         let reply = self.send_with_retries(request).map_err(|error| {
-            CliError::failure(code::NETWORK, token::redact(&error.message).into_owned())
+            let message = token::redact(&error.message).into_owned();
+            let mut failure = CliError::failure(code::NETWORK, message);
+            failure.transient = error.transient;
+            failure
         })?;
         self.interpret(&reply)
     }
@@ -157,10 +160,7 @@ impl<'a> Client<'a> {
         loop {
             let outcome = self.attempt(request);
             let (transient, retry_after) = match &outcome {
-                Ok(reply) => (
-                    reply.status == 429 || reply.status >= 500,
-                    reply.retry_after,
-                ),
+                Ok(reply) => (is_transient(reply.status), reply.retry_after),
                 Err(error) => (error.transient, None),
             };
             if !transient || !request.is_repeatable() {
@@ -279,6 +279,10 @@ impl<'a> Client<'a> {
     }
 }
 
+fn is_transient(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
 pub fn user_agent() -> String {
     format!(
         "sakala-cli/{} ({}; {})",
@@ -319,7 +323,7 @@ fn describe(error: &ureq::Error) -> TransportError {
         }
         Error::HostNotFound => (
             "Alamat server tidak ditemukan. Periksa koneksi internet dan alamat API.".to_owned(),
-            false,
+            true,
         ),
         Error::ConnectionFailed => ("Tidak bisa terhubung ke server.".to_owned(), true),
         // rustls reports a certificate it does not trust as invalid data.
@@ -356,6 +360,7 @@ fn api_error(
         details: Box::default(),
         hints: Vec::new(),
         broken_pipe: false,
+        transient: is_transient(status),
     };
     if let Some(Value::Object(errors)) = fields.get("errors") {
         for text in errors

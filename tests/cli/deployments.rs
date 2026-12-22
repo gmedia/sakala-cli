@@ -278,6 +278,16 @@ fn losing_the_server_while_following_says_the_deployment_goes_on() {
         "{}",
         output.stderr
     );
+    let waited: Duration = output.sleeps.iter().sum();
+    assert!(waited > Duration::from_secs(5 * 60) && waited < Duration::from_secs(6 * 60));
+
+    let output = sandbox.run(&["deploy", PROJECT, "--json"]);
+    let error = &output.error_json()["error"];
+    assert_eq!(error["code"], "FOLLOW_INTERRUPTED");
+    assert_eq!(
+        error["details"],
+        json!({ "deployment_id": deployment_id(13), "deployment_sequence": 13 })
+    );
 }
 
 #[test]
@@ -423,6 +433,7 @@ fn rollback_after_a_rollback_goes_further_back() {
     );
     sandbox
         .get(&deployment_path(12, ""), [Reply::ok(active.clone())])
+        .get(&deployment_path(10, ""), [Reply::ok(deployment(10))])
         .get(
             &project_path("/deployments"),
             [Reply::new(
@@ -483,4 +494,118 @@ fn rollback_accepts_a_number_and_shows_why_it_is_refused() {
         let output = sandbox.run(&["rollback", PROJECT, wrong, "--yes"]);
         assert_eq!(output.exit, Some(exit), "{wrong}");
     }
+}
+
+#[test]
+fn an_outage_while_following_is_waited_out() {
+    let sandbox = sandbox();
+    let down = Reply::error(503, "Service Unavailable").unchecked();
+    // Each round tries four times: this is three failed rounds.
+    let mut replies = vec![Reply::ok(running_deployment(13, "building"))];
+    replies.extend(std::iter::repeat_n(down, 12));
+    replies.push(Reply::ok(live_deployment(13)));
+    sandbox
+        .on(
+            "POST",
+            &project_path("/deployments"),
+            [Reply::created(queued(13))],
+        )
+        .get(&deployment_path(13, ""), replies)
+        .get(
+            &deployment_path(13, "/events"),
+            [Reply::new(200, cursor_page(vec![], None))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [Reply::new(
+                200,
+                cursor_page(vec![build_line(1, "npm ci")], None),
+            )],
+        );
+    let output = sandbox.run(&["deploy", PROJECT]);
+    assert_eq!(output.exit, Some(0), "{}", output.transcript());
+    assert_eq!(output.stdout.matches("npm ci").count(), 1);
+    assert_eq!(output.stderr.matches("Server belum menjawab").count(), 1);
+}
+
+fn rolled_back(base: Value, target: i64) -> Value {
+    with(
+        base,
+        json!({
+            "trigger": "rollback",
+            "rollback": {
+                "target_deployment_id": deployment_id(target), "target_sequence": target
+            }
+        }),
+    )
+}
+
+/// 10 good, 11 bad, 12 back to 10, 13 bad, 14 back to 12. 14 runs the version of
+/// 10, so the previous one is 9 and never the bad 11.
+#[test]
+fn rollback_looks_through_a_chain_of_rollbacks() {
+    let sandbox = Sandbox::new();
+    let active = rolled_back(live_deployment(14), 12);
+    let middle = rolled_back(deployment(12), 10);
+    let history = vec![
+        active.clone(),
+        deployment(13),
+        middle.clone(),
+        deployment(11),
+        deployment(10),
+        deployment(9),
+    ];
+    sandbox
+        .get(
+            &project_path(""),
+            [Reply::ok(with(
+                project(),
+                json!({ "active_deployment_id": deployment_id(14) }),
+            ))],
+        )
+        .get(&deployment_path(14, ""), [Reply::ok(active)])
+        .get(&deployment_path(12, ""), [Reply::ok(middle)])
+        .get(&deployment_path(10, ""), [Reply::ok(deployment(10))])
+        .get(
+            &project_path("/deployments"),
+            [Reply::new(200, page(history, 1, 1))],
+        )
+        .on(
+            "POST",
+            &deployment_path(9, "/rollback"),
+            [Reply::created(queued(15))],
+        );
+    let output = sandbox.run(&["rollback", PROJECT, "--yes", "--no-follow"]);
+    assert_eq!(output.exit, Some(0), "{}", output.transcript());
+}
+
+#[test]
+fn rollback_from_a_deleted_target_asks_for_a_number() {
+    let sandbox = sandbox();
+    let active = with(
+        rolled_back(live_deployment(12), 10),
+        json!({ "rollback": { "target_deployment_id": null, "target_sequence": null } }),
+    );
+    sandbox.get(&deployment_path(12, ""), [Reply::ok(active)]);
+    let output = sandbox.run(&["rollback", PROJECT, "--yes", "--json"]);
+    assert_eq!(output.exit, Some(1));
+    assert_eq!(output.error_json()["error"]["code"], "NO_ROLLBACK_TARGET");
+}
+
+#[test]
+fn rollback_takes_a_lone_number_when_the_project_is_in_the_environment() {
+    let mut sandbox = sandbox();
+    sandbox.env.insert("SAKALA_PROJECT".into(), PROJECT.into());
+    sandbox
+        .get(
+            &project_path("/deployments"),
+            [Reply::new(200, page(vec![deployment(8)], 1, 1))],
+        )
+        .on(
+            "POST",
+            &deployment_path(8, "/rollback"),
+            [Reply::created(queued(13))],
+        );
+    let output = sandbox.run(&["rollback", "8", "--yes", "--no-follow"]);
+    assert_eq!(output.exit, Some(0), "{}", output.transcript());
 }

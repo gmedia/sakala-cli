@@ -3,7 +3,7 @@
 use jiff::{Span, SpanRelativeTo, Timestamp};
 use serde_json::Value;
 
-use super::deployments::find_deployment;
+use super::deployments::{find_deployment, note_reconnecting};
 use super::projects::resolve;
 use crate::api::endpoints::LOG_LINES_PER_PAGE;
 use crate::api::models::{Deployment, LogLine, Project, view};
@@ -11,7 +11,8 @@ use crate::app::App;
 use crate::cli::LogsArgs;
 use crate::error::{CliError, Exit, Result, code};
 use crate::follow::{
-    self, DeploymentFollow, LOG_INTERVAL, LogAccess, Progress, RUNTIME_INTERVAL, RuntimeFollow,
+    self, DeploymentFollow, LOG_INTERVAL, LogAccess, Outage, Patience, Progress, RUNTIME_INTERVAL,
+    RuntimeFollow,
 };
 use crate::output::Tone;
 
@@ -114,6 +115,7 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
         }
         .run(&client, &mut |progress| match progress {
             Progress::Log(line) => print(app, line, true, ndjson),
+            Progress::Reconnecting => note_reconnecting(&mut app.ui),
             _ => Ok(()),
         })?;
         return Ok(());
@@ -186,10 +188,20 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     for line in &lines {
         print(app, line, true, ndjson)?;
     }
+    let mut patience = Patience::default();
     loop {
         app.clock.sleep(RUNTIME_INTERVAL);
-        let batch =
-            runtime.poll(|since, cursor| search(Some(since), LOG_LINES_PER_PAGE, cursor))?;
+        let polled = runtime.poll(|since, cursor| search(Some(since), LOG_LINES_PER_PAGE, cursor));
+        let batch = match polled {
+            Ok(batch) => batch,
+            Err(error) => {
+                if let Outage::Started = patience.endure(error, app.clock.now())? {
+                    note_reconnecting(&mut app.ui)?;
+                }
+                continue;
+            }
+        };
+        patience.recovered();
         if batch.skipped {
             app.ui.warn(
                 "Log masuk lebih cepat daripada yang bisa diikuti; sebagian baris dilewati.",
