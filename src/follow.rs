@@ -22,7 +22,7 @@ pub const RUNTIME_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a follow outlasts a server or network that does not answer, such as
 /// an API restart in the middle of a deployment. This comes on top of the
 /// retries of each request.
-const PATIENCE: SignedDuration = SignedDuration::from_mins(5);
+pub const PATIENCE_MINUTES: i64 = 5;
 
 /// Pages read per tail and tick, so a long log cannot keep the status waiting.
 const MAX_PAGES_PER_TICK: usize = 5;
@@ -57,7 +57,7 @@ impl Patience {
             self.failing_since = Some(now);
             return Ok(Outage::Started);
         };
-        if now.duration_since(since) > PATIENCE {
+        if now.duration_since(since) > SignedDuration::from_mins(PATIENCE_MINUTES) {
             Err(error)
         } else {
             Ok(Outage::Continues)
@@ -111,6 +111,9 @@ pub enum Progress<'a> {
     Log(&'a Value),
     /// The token may not read logs; following goes on without them.
     LogsUnavailable,
+    /// The deployment is finished, but its last events or log lines could not be
+    /// read.
+    Incomplete,
     /// The server stopped answering; following waits for it.
     Reconnecting,
 }
@@ -176,6 +179,24 @@ impl DeploymentFollow<'_> {
 
         let finished = deployment.is_finished();
         let max_pages = (!finished).then_some(MAX_PAGES_PER_TICK);
+        match self.read_tails(client, events, logs, max_pages, on) {
+            // The result is known; a broken log endpoint must not hide it.
+            Err(error) if finished && error.transient && self.logs != LogAccess::Required => {
+                on(Progress::Incomplete)?;
+            }
+            outcome => outcome?,
+        }
+        Ok(finished.then_some(current))
+    }
+
+    fn read_tails(
+        &mut self,
+        client: &Client<'_>,
+        events: &mut Tail,
+        logs: &mut Tail,
+        max_pages: Option<usize>,
+        on: &mut dyn FnMut(Progress<'_>) -> Result<()>,
+    ) -> Result<()> {
         if self.events {
             events.read(
                 max_pages,
@@ -206,7 +227,7 @@ impl DeploymentFollow<'_> {
                 outcome => outcome?,
             }
         }
-        Ok(finished.then_some(current))
+        Ok(())
     }
 }
 

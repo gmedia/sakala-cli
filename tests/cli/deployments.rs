@@ -609,3 +609,27 @@ fn rollback_takes_a_lone_number_when_the_project_is_in_the_environment() {
     let output = sandbox.run(&["rollback", "8", "--yes", "--no-follow"]);
     assert_eq!(output.exit, Some(0), "{}", output.transcript());
 }
+
+#[test]
+fn a_broken_log_endpoint_does_not_hide_the_result() {
+    let sandbox = sandbox();
+    sandbox
+        .on(
+            "POST",
+            &project_path("/deployments"),
+            [Reply::created(queued(13))],
+        )
+        .get(&deployment_path(13, ""), [Reply::ok(live_deployment(13))])
+        .get(
+            &deployment_path(13, "/events"),
+            [Reply::new(200, cursor_page(vec![], None))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [Reply::error(500, "Server Error").unchecked()],
+        );
+    let output = sandbox.run(&["deploy", PROJECT]);
+    assert_eq!(output.exit, Some(0), "{}", output.transcript());
+    assert!(output.stdout.contains("berhasil"));
+    assert!(output.stderr.contains("Baris log terakhir"));
+}

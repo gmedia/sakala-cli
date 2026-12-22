@@ -9,7 +9,7 @@ use crate::api::models::{Deployment, DeploymentEvent, LogLine, Project, view};
 use crate::app::{App, env};
 use crate::cli::{DeployArgs, DeploymentsArgs, RedeployArgs, RollbackArgs};
 use crate::error::{CliError, Exit, Result, code};
-use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, Progress};
+use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, PATIENCE_MINUTES, Progress};
 use crate::labels;
 use crate::output::{Tone, Ui};
 
@@ -344,7 +344,10 @@ fn interrupted(mut error: CliError, deployment: &Deployment) -> CliError {
 pub fn note_reconnecting(ui: &mut Ui<'_>) -> Result<()> {
     ui.note(
         Tone::Warning,
-        "Server belum menjawab. Dicoba terus sampai 5 menit; Ctrl+C untuk berhenti.",
+        &format!(
+            "Server belum menjawab. Dicoba terus sampai {PATIENCE_MINUTES} menit; \
+             Ctrl+C untuk berhenti."
+        ),
     )
 }
 
@@ -411,6 +414,10 @@ impl ProgressPrinter {
                 let line: LogLine = view(line)?;
                 ui.line(Tone::Plain, &format!("  | {}", line.message))
             }
+            Progress::Incomplete => ui.note(
+                Tone::Warning,
+                "Baris log terakhir belum bisa dibaca. Coba lagi dengan `sakala logs --build`.",
+            ),
             Progress::Reconnecting => note_reconnecting(ui),
             Progress::LogsUnavailable => ui.note(
                 Tone::Warning,
