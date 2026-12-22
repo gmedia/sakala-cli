@@ -1,0 +1,33 @@
+name: Bug Report
+description: Laporkan bug pada Sakala CLI.
+title: "fix: "
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Versi dan sistem operasi
+      description: Hasil `sakala version`, lalu nama sistem operasinya.
+      placeholder: "sakala 0.1.0, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Perintah yang dijalankan
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Yang terjadi, dan yang kamu harapkan
+      description: Hapus token, secret, dan nama project privat dari output.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Checklist keamanan
+      options:
+        - label: Saya tidak menyertakan token, secret, atau credential nyata.
+          required: true

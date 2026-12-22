@@ -1,0 +1,10 @@
+---
+source: tests/cli/deployments.rs
+expression: output.transcript()
+---
+exit: 1
+--- stdout
+--- stderr
+Gagal: Deployment #13: Build gagal.
+npm run build keluar dengan kode 1
+Periksa log build, perbaiki, lalu deploy lagi.

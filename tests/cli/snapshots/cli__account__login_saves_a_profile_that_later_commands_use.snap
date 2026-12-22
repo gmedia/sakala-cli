@@ -1,0 +1,10 @@
+---
+source: tests/cli/account.rs
+expression: "stable(&sandbox, &output)"
+---
+exit: 0
+--- stdout
+Masuk ke workspace Toko Kopi sebagai rina.
+--- stderr
+Login ke <server>. Buat token di Console, menu Pengaturan, tab token API, lalu tempel di sini. Yang diketik tidak terlihat.
+Token: Token berlaku sampai 2027-01-21 10:00 dan tersimpan di profil `default` (<config>).

@@ -1,0 +1,13 @@
+---
+source: tests/cli/account.rs
+expression: "stable(&sandbox, &output)"
+---
+exit: 0
+--- stdout
+Akun            rina (Rina)
+Workspace       Toko Kopi (anggota)
+Token           Laptop Rina
+Scope           projects:read, logs:read, deploy
+Berlaku sampai  2027-01-21 10:00
+Server          <server>
+--- stderr

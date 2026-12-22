@@ -1,0 +1,41 @@
+---
+source: tests/cli/usage.rs
+expression: "sandbox.run(&[\"--help\"]).stdout"
+---
+Deploy, log, rollback, dan variabel project Sakala dari terminal atau CI.
+
+Pemakaian: sakala [OPSI] <PERINTAH>
+
+Perintah:
+  login        Simpan token dari Console sebagai profil
+  logout       Hapus profil dari komputer ini
+  whoami       Tampilkan akun, workspace, dan izin token
+  projects     Daftar project di workspace token
+  status       Keadaan project: runtime, deployment, dan uptime
+  deploy       Deploy branch project
+  redeploy     Deploy ulang commit yang sedang berjalan
+  deployments  Riwayat deployment
+  rollback     Kembali ke deployment sebelumnya
+  logs         Log aplikasi, atau log build dengan --build
+  env          Variabel project
+  version      Tampilkan versi CLI
+  completion   Cetak skrip completion untuk shell
+
+Opsi umum:
+      --json            Cetak data API apa adanya sebagai JSON
+      --profile <NAMA>  Profil tersimpan yang dipakai
+      --api-url <URL>   Alamat API Sakala
+  -q, --quiet           Hanya cetak hasil, tanpa keterangan
+      --no-color        Jangan pakai warna
+  -h, --help            Tampilkan bantuan
+
+Variabel lingkungan:
+  SAKALA_TOKEN       Token untuk CI; dipakai sebagai ganti profil tersimpan
+  SAKALA_API_URL     Alamat API, sama dengan --api-url
+  SAKALA_PROFILE     Nama profil, sama dengan --profile
+  SAKALA_PROJECT     Project bila argumen PROJECT tidak ditulis
+  SAKALA_CONFIG_DIR  Folder config
+  NO_COLOR           Matikan warna
+
+Kode keluar: 0 berhasil, 1 gagal, 2 salah pemakaian, 3 token ditolak,
+4 tidak diizinkan, 5 tidak ditemukan, 6 kena rate limit.

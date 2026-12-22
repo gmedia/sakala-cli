@@ -1,0 +1,9 @@
+---
+source: tests/cli/deployments.rs
+expression: "sandbox.run(&[\"rollback\", PROJECT, \"--no-follow\"]).transcript()"
+---
+exit: 0
+--- stdout
+Deployment #14 dibuat (0193a9c2-6e2f-7b51-8d22-000000000014).
+--- stderr
+Rollback Toko Kopi ke deployment #10 (commit 000000a Tambah menu kopi susu, dibuat 2026-12-22 10:00)? Auto-deploy akan dijeda. [y/T]

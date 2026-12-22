@@ -1,0 +1,13 @@
+---
+source: tests/cli/usage.rs
+expression: "errors.join(\"\\n\")"
+---
+Gagal: Perintahnya belum ditulis.
+Gagal: Perintah `terbang` tidak dikenal.
+Gagal: Opsi `--cepat` tidak dikenal.
+Gagal: Nilai `zzz` untuk `--commit <SHA>` harus 7 sampai 40 karakter heksadesimal.
+Gagal: `--build` tidak bisa dipakai bersama `--since <WAKTU>`.
+Gagal: Nilai `stdin` untuk `--stream <STREAM>` harus salah satu dari: stdout, stderr, system.
+Gagal: Argumen belum lengkap: <PROJECT>.
+Gagal: Nilai `0` untuk `--limit <JUMLAH>` harus angka 1 sampai 100.
+Gagal: Project belum disebut.

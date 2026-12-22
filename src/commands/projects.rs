@@ -1,0 +1,178 @@
+//! `projects`, `status`, and finding the project a command is about.
+
+use uuid::Uuid;
+
+use crate::api::Client;
+use crate::api::models::{Project, Uptime, view};
+use crate::app::App;
+use crate::cli::ProjectArgs;
+use crate::error::{CliError, Exit, Result, code};
+use crate::labels;
+use crate::output::Tone;
+
+const UUID_TEXT_LENGTH: usize = 36;
+const SHORT_SHA_LENGTH: usize = 7;
+const SECONDS_PER_MINUTE: i64 = 60;
+
+/// The hyphenated form only: 32 bare hexadecimal digits can be a slug.
+pub fn parse_uuid(raw: &str) -> Option<String> {
+    (raw.len() == UUID_TEXT_LENGTH)
+        .then(|| Uuid::try_parse(raw).ok())
+        .flatten()
+        .map(|id| id.to_string())
+}
+
+/// Turns the slug or ID a user typed into an ID.
+pub fn resolve(client: &Client<'_>, reference: &str) -> Result<String> {
+    if let Some(id) = parse_uuid(reference) {
+        return Ok(id);
+    }
+    client.project_id_by_slug(reference)?.ok_or_else(|| {
+        CliError::new(
+            Exit::NotFound,
+            code::PROJECT_NOT_FOUND,
+            format!("Project `{reference}` tidak ada di workspace token ini."),
+        )
+        .hint("Lihat daftarnya dengan `sakala projects`.")
+    })
+}
+
+pub fn short_commit(sha: Option<&str>) -> String {
+    sha.map_or_else(
+        || "-".to_owned(),
+        |sha| sha.chars().take(SHORT_SHA_LENGTH).collect(),
+    )
+}
+
+pub fn list(app: &mut App<'_>) -> Result<()> {
+    let client = app.connect()?;
+    let projects = client.projects()?;
+    if app.ui.json {
+        return app.ui.json(&projects.into());
+    }
+    if projects.is_empty() {
+        return app
+            .ui
+            .note(Tone::Plain, "Belum ada project di workspace ini.");
+    }
+    let mut rows = Vec::new();
+    for project in &projects {
+        let project: Project = view(project)?;
+        let deployed_at = project
+            .last_deployed_at
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), |at| app.local_time(at));
+        rows.push(vec![
+            project.name,
+            labels::runtime_status(&project.runtime_status).to_owned(),
+            project.public_url,
+            deployed_at,
+            project.id,
+        ]);
+    }
+    app.ui.table(
+        &["NAMA", "STATUS", "ALAMAT", "DEPLOY TERAKHIR", "ID"],
+        &rows,
+    )
+}
+
+/// `--json` prints the project alone, so it stays the API's own object; uptime
+/// is part of the human output only.
+pub fn status(app: &mut App<'_>, args: &ProjectArgs) -> Result<()> {
+    let reference = app.project_reference(args.project.as_deref())?;
+    let client = app.connect()?;
+    let id = resolve(&client, &reference)?;
+    let data = client.project(&id)?;
+    if app.ui.json {
+        return app.ui.json(&data);
+    }
+    let project: Project = view(&data)?;
+    let mut fields = vec![
+        ("Project", project.name),
+        (
+            "Status",
+            labels::runtime_status(&project.runtime_status).to_owned(),
+        ),
+        ("Alamat", project.public_url),
+        (
+            "Repository",
+            format!(
+                "{} ({})",
+                project.repository_full_name.as_deref().unwrap_or("-"),
+                project.branch
+            ),
+        ),
+    ];
+    if let Some(suspension) = &project.suspension {
+        fields.push((
+            "Ditangguhkan",
+            suspension.reason.clone().unwrap_or_else(|| "ya".to_owned()),
+        ));
+    }
+    if let Some(latest) = &project.latest_deployment {
+        let live = project.active_deployment_id.as_ref() == Some(&latest.id);
+        fields.push((
+            "Deployment",
+            format!(
+                "#{} {}{}, commit {} {}",
+                latest.sequence,
+                labels::deployment_status(&latest.status),
+                if live { " (aktif)" } else { "" },
+                short_commit(latest.commit_sha.as_deref()),
+                latest.commit_message.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    if let Some(uptime) = uptime(&client, &id)? {
+        fields.push(("Uptime", uptime));
+    }
+    app.ui.fields(&fields)?;
+    if project.redeploy_required {
+        app.ui.note(
+            Tone::Warning,
+            &format!(
+                "Ada perubahan yang berlaku setelah deploy ulang: `sakala redeploy {reference}`."
+            ),
+        )?;
+    }
+    if project.auto_deploy_pause.is_some() {
+        app.ui.note(
+            Tone::Warning,
+            "Auto-deploy sedang dijeda karena rollback. Nyalakan lagi di Console.",
+        )?;
+    }
+    Ok(())
+}
+
+/// None when the server has uptime turned off.
+fn uptime(client: &Client<'_>, project: &str) -> Result<Option<String>> {
+    let data = match client.uptime(project) {
+        Err(error) if error.exit == Exit::NotFound => return Ok(None),
+        data => data?,
+    };
+    let uptime: Uptime = view(&data)?;
+    let mut text = labels::uptime_status(&uptime.status).to_owned();
+    if let Some(reason) = &uptime.not_monitored_reason {
+        text = format!("{text} ({})", labels::not_monitored_reason(reason));
+    }
+    if uptime.downtime_seconds_7d > 0 {
+        let minutes = (uptime.downtime_seconds_7d + SECONDS_PER_MINUTE - 1) / SECONDS_PER_MINUTE;
+        text = format!("{text}; total {minutes} menit tidak menjawab dalam 7 hari");
+    }
+    Ok(Some(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_hyphenated_uuids_are_ids() {
+        let id = "0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51";
+        assert_eq!(parse_uuid(id).as_deref(), Some(id));
+        assert_eq!(parse_uuid(&id.to_uppercase()).as_deref(), Some(id));
+        for raw in ["toko-kopi", &id.replace('-', ""), "", "12"] {
+            assert_eq!(parse_uuid(raw), None, "{raw}");
+        }
+    }
+}

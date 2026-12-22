@@ -1,0 +1,379 @@
+//! `deploy`, `redeploy`, `deployments`, and `rollback`.
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::projects::{parse_uuid, resolve, short_commit};
+use crate::api::Client;
+use crate::api::models::{Deployment, DeploymentEvent, LogLine, Project, view};
+use crate::app::App;
+use crate::cli::{DeployArgs, DeploymentsArgs, RedeployArgs, RollbackArgs};
+use crate::error::{CliError, Exit, Result, code};
+use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, Progress};
+use crate::labels;
+use crate::output::{Tone, Ui};
+
+/// One key per command run: a retry sends the same key, a new command a new one.
+fn new_idempotency_key() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn deploy(app: &mut App<'_>, args: &DeployArgs) -> Result<()> {
+    let reference = app.project_reference(args.project.project.as_deref())?;
+    let client = app.connect()?;
+    let id = resolve(&client, &reference)?;
+    let project: Project = view(&client.project(&id)?)?;
+    let created = client.deploy(
+        &id,
+        &project.branch,
+        args.commit.as_deref(),
+        args.force_build,
+        &new_idempotency_key(),
+    )?;
+    finish(app, &client, &id, &created, args.follow.no_follow)
+}
+
+pub fn redeploy(app: &mut App<'_>, args: &RedeployArgs) -> Result<()> {
+    let reference = app.project_reference(args.project.project.as_deref())?;
+    let client = app.connect()?;
+    let id = resolve(&client, &reference)?;
+    let project: Project = view(&client.project(&id)?)?;
+    let live = active_deployment(&client, &id, &project)?;
+    let commit = live.commit_sha.ok_or_else(|| {
+        CliError::failure(
+            code::NO_ACTIVE_DEPLOYMENT,
+            format!(
+                "Deployment #{} tidak mencatat commit, jadi tidak bisa dideploy ulang.",
+                live.sequence
+            ),
+        )
+        .hint(format!("Pakai `sakala deploy {reference}`."))
+    })?;
+    let created = client.deploy(
+        &id,
+        &project.branch,
+        Some(&commit),
+        args.force_build,
+        &new_idempotency_key(),
+    )?;
+    finish(app, &client, &id, &created, args.follow.no_follow)
+}
+
+fn active_deployment(client: &Client<'_>, id: &str, project: &Project) -> Result<Deployment> {
+    let active = project.active_deployment_id.as_deref().ok_or_else(|| {
+        CliError::failure(
+            code::NO_ACTIVE_DEPLOYMENT,
+            "Project ini belum punya deployment yang berjalan.",
+        )
+        .hint("Mulai dengan `sakala deploy`.")
+    })?;
+    view(&client.deployment(id, active)?)
+}
+
+pub fn list(app: &mut App<'_>, args: &DeploymentsArgs) -> Result<()> {
+    let reference = app.project_reference(args.project.project.as_deref())?;
+    let client = app.connect()?;
+    let id = resolve(&client, &reference)?;
+    let limit = usize::from(args.limit);
+    let mut found = Vec::new();
+    client.each_deployment(&id, |deployment| {
+        found.push(deployment);
+        Ok(found.len() < limit)
+    })?;
+    if app.ui.json {
+        return app.ui.json(&found.into());
+    }
+    if found.is_empty() {
+        return app.ui.note(Tone::Plain, "Belum ada deployment.");
+    }
+    let mut rows = Vec::new();
+    for deployment in &found {
+        let deployment: Deployment = view(deployment)?;
+        let status = labels::deployment_status(&deployment.status);
+        let created_at = deployment
+            .created_at
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), |at| app.local_time(at));
+        let by = deployment.triggered_by.name.as_deref().unwrap_or("Sakala");
+        rows.push(vec![
+            format!("#{}", deployment.sequence),
+            if deployment.is_active {
+                format!("{status} (aktif)")
+            } else {
+                status.to_owned()
+            },
+            short_commit(deployment.commit_sha.as_deref()),
+            deployment.commit_message.clone().unwrap_or_default(),
+            format!("{} oleh {by}", describe_trigger(&deployment)),
+            created_at,
+        ]);
+    }
+    app.ui.table(
+        &["NOMOR", "STATUS", "COMMIT", "PESAN", "PEMICU", "DIBUAT"],
+        &rows,
+    )
+}
+
+fn describe_trigger(deployment: &Deployment) -> String {
+    match &deployment.rollback {
+        Some(rollback) => rollback.target_sequence.map_or_else(
+            || "rollback".to_owned(),
+            |sequence| format!("rollback ke #{sequence}"),
+        ),
+        None => labels::trigger(&deployment.trigger).to_owned(),
+    }
+}
+
+/// A deployment by its number (`12`, `#12`) or its ID.
+pub fn find_deployment(client: &Client<'_>, project: &str, reference: &str) -> Result<Value> {
+    if let Some(id) = parse_uuid(reference) {
+        return client.deployment(project, &id);
+    }
+    let number = reference.strip_prefix('#').unwrap_or(reference);
+    let sequence = number
+        .parse()
+        .ok()
+        .filter(|sequence: &i64| *sequence > 0)
+        .ok_or_else(|| {
+            CliError::usage(format!(
+                "`{reference}` bukan nomor atau ID deployment. Contoh: 12"
+            ))
+        })?;
+    client
+        .deployment_by_sequence(project, sequence)?
+        .ok_or_else(|| {
+            CliError::new(
+                Exit::NotFound,
+                code::DEPLOYMENT_NOT_FOUND,
+                format!("Deployment #{sequence} tidak ditemukan."),
+            )
+            .hint("Lihat riwayatnya dengan `sakala deployments`.")
+        })
+}
+
+pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
+    let reference = app.project_reference(args.project.project.as_deref())?;
+    let client = app.connect()?;
+    let id = resolve(&client, &reference)?;
+    let project: Project = view(&client.project(&id)?)?;
+    let target = match &args.deployment {
+        Some(deployment) => view(&find_deployment(&client, &id, deployment)?)?,
+        None => previous_deployment(&client, &id, &project)?,
+    };
+
+    if !args.yes {
+        let question = format!(
+            "Rollback {} ke deployment #{} (commit {} {}, dibuat {})? Auto-deploy akan dijeda. [y/T]",
+            project.name,
+            target.sequence,
+            short_commit(target.commit_sha.as_deref()),
+            target.commit_message.as_deref().unwrap_or_default(),
+            target
+                .created_at
+                .as_deref()
+                .map_or_else(|| "-".to_owned(), |at| app.local_time(at)),
+        );
+        confirm(app, &question)?;
+    }
+    let created = client.rollback(&id, &target.id, &new_idempotency_key())?;
+    finish(app, &client, &id, &created, args.follow.no_follow)
+}
+
+fn confirm(app: &mut App<'_>, question: &str) -> Result<()> {
+    if !app.stdin_is_terminal {
+        return Err(CliError::usage(
+            "Rollback butuh konfirmasi. Tambahkan --yes bila dijalankan tanpa terminal.",
+        ));
+    }
+    app.ui.ask(question)?;
+    let mut answer = String::new();
+    app.stdin.read_line(&mut answer)?;
+    if matches!(
+        answer.trim().to_lowercase().as_str(),
+        "y" | "ya" | "yes" | "iya"
+    ) {
+        Ok(())
+    } else {
+        Err(CliError::usage(
+            "Rollback dibatalkan, tidak ada yang berubah.",
+        ))
+    }
+}
+
+/// The newest deployment that can be rolled back to and is older than what runs
+/// now. After a rollback, "what runs now" is the deployment it went back to, so
+/// a second rollback goes further back instead of returning to the version the
+/// first one left.
+fn previous_deployment(client: &Client<'_>, id: &str, project: &Project) -> Result<Deployment> {
+    let active = active_deployment(client, id, project)?;
+    let no_target = |message: &str| {
+        CliError::failure(code::NO_ROLLBACK_TARGET, message)
+            .hint("Pilih tujuannya sendiri: `sakala rollback PROJECT NOMOR`.")
+    };
+    let running = match &active.rollback {
+        Some(rollback) => rollback.target_sequence.ok_or_else(|| {
+            no_target("Deployment yang berjalan hasil rollback ke deployment yang sudah dihapus.")
+        })?,
+        None => active.sequence,
+    };
+    let mut target = None;
+    client.each_deployment(id, |deployment| {
+        let deployment: Deployment = view(&deployment)?;
+        let found = deployment.rollback_target.is_some() && deployment.sequence < running;
+        if found {
+            target = Some(deployment);
+        }
+        Ok(!found)
+    })?;
+    target.ok_or_else(|| no_target("Tidak ada deployment sebelumnya yang bisa dituju."))
+}
+
+/// Reports a deployment that was just created, and unless told otherwise waits
+/// for its result.
+fn finish(
+    app: &mut App<'_>,
+    client: &Client<'_>,
+    project: &str,
+    created: &Value,
+    no_follow: bool,
+) -> Result<()> {
+    let deployment: Deployment = view(created)?;
+    if no_follow {
+        if app.ui.json {
+            return app.ui.json(created);
+        }
+        return app.ui.line(
+            Tone::Plain,
+            &format!(
+                "Deployment #{} dibuat ({}).",
+                deployment.sequence, deployment.id
+            ),
+        );
+    }
+    app.ui.note(
+        Tone::Dim,
+        &format!(
+            "Deployment #{} dibuat. Ctrl+C berhenti mengikuti; deployment tetap berjalan.",
+            deployment.sequence
+        ),
+    )?;
+
+    // With --json or --quiet only the result is printed, so only it is read.
+    let show_progress = !app.ui.json && !app.ui.quiet;
+    let mut printer = ProgressPrinter::default();
+    let ui = &mut app.ui;
+    let last = DeploymentFollow {
+        project,
+        deployment: &deployment.id,
+        process: None,
+        events: show_progress,
+        logs: if show_progress {
+            LogAccess::Optional
+        } else {
+            LogAccess::None
+        },
+        interval: DEPLOY_INTERVAL,
+    }
+    .run(client, &mut |progress| {
+        if show_progress {
+            printer.print(ui, &progress)
+        } else {
+            Ok(())
+        }
+    })
+    .map_err(|error| {
+        error.hint(format!(
+            "Deployment #{} tetap berjalan di server. Cek hasilnya dengan `sakala status`.",
+            deployment.sequence
+        ))
+    })?;
+    report_result(app, &last)
+}
+
+fn report_result(app: &mut App<'_>, last: &Value) -> Result<()> {
+    let deployment: Deployment = view(last)?;
+    if app.ui.json {
+        app.ui.json(last)?;
+    }
+    let number = deployment.sequence;
+    match deployment.status.as_str() {
+        Deployment::SUCCEEDED => {
+            if app.ui.json {
+                return Ok(());
+            }
+            app.ui
+                .line(Tone::Good, &format!("Deployment #{number} berhasil."))
+        }
+        Deployment::CANCELLED => Err(CliError::failure(
+            code::DEPLOYMENT_CANCELLED,
+            format!("Deployment #{number} dibatalkan."),
+        )),
+        _ => Err(failure_of(&deployment)),
+    }
+}
+
+fn failure_of(deployment: &Deployment) -> CliError {
+    let number = deployment.sequence;
+    let Some(failure) = &deployment.failure else {
+        return CliError::failure(
+            code::DEPLOYMENT_FAILED,
+            format!("Deployment #{number} gagal."),
+        );
+    };
+    let mut error = CliError::failure(
+        code::DEPLOYMENT_FAILED,
+        format!("Deployment #{number}: {}", failure.summary),
+    );
+    if let Some(detail) = &failure.detail {
+        error = error.hint(detail);
+    }
+    error.hint(&failure.recovery_hint)
+}
+
+/// Prints a status only when it changed, and events and log lines as they come.
+#[derive(Default)]
+struct ProgressPrinter {
+    last_status: String,
+}
+
+impl ProgressPrinter {
+    fn print(&mut self, ui: &mut Ui<'_>, progress: &Progress<'_>) -> Result<()> {
+        match progress {
+            Progress::Status(deployment) => self.status(ui, deployment),
+            Progress::Event(event) => {
+                let event: DeploymentEvent = view(event)?;
+                let tone = match event.level.as_str() {
+                    "error" => Tone::Bad,
+                    "warning" => Tone::Warning,
+                    _ => Tone::Dim,
+                };
+                ui.line(tone, &format!("  * {}", event.message))
+            }
+            Progress::Log(line) => {
+                let line: LogLine = view(line)?;
+                ui.line(Tone::Plain, &format!("  | {}", line.message))
+            }
+            Progress::LogsUnavailable => ui.note(
+                Tone::Warning,
+                "Token ini tidak punya izin membaca log (logs:read); hanya tahapannya yang tampil.",
+            ),
+        }
+    }
+
+    fn status(&mut self, ui: &mut Ui<'_>, deployment: &Deployment) -> Result<()> {
+        let mut status = labels::deployment_status(&deployment.status).to_owned();
+        if let Some(state) = &deployment.queue_state {
+            status = format!("{status}, {}", labels::queue_state(state));
+            if let Some(position) = deployment.queue_position {
+                status = format!("{status} (kira-kira urutan ke-{position})");
+            }
+        }
+        // The final status is the command's last line.
+        if status == self.last_status || deployment.is_finished() {
+            return Ok(());
+        }
+        ui.line(Tone::Heading, &format!("==> {status}"))?;
+        self.last_status = status;
+        Ok(())
+    }
+}

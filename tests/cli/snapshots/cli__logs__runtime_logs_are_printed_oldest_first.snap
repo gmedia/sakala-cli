@@ -1,0 +1,10 @@
+---
+source: tests/cli/logs.rs
+expression: "sandbox.run(&[\"logs\", PROJECT]).transcript()"
+---
+exit: 0
+--- stdout
+2026-12-22 10:00:00  mulai
+2026-12-22 10:00:01  GET /
+2026-12-22 10:00:02  [worker] ECONNREFUSED
+--- stderr

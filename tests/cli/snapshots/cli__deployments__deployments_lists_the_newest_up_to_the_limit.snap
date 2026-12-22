@@ -1,0 +1,11 @@
+---
+source: tests/cli/deployments.rs
+expression: "sandbox.run(&[\"deployments\", PROJECT, \"-n\", \"3\"]).transcript()"
+---
+exit: 0
+--- stdout
+NOMOR  STATUS            COMMIT   PESAN                  PEMICU                     DIBUAT
+#14    berhasil (aktif)  000000e  Tambah menu kopi susu  rollback ke #12 oleh Rina  2026-12-22 10:00
+#13    gagal             000000d  Tambah menu kopi susu  manual oleh Rina           2026-12-22 10:00
+#12    berhasil          000000c  Tambah menu kopi susu  push oleh rina             2026-12-22 10:00
+--- stderr

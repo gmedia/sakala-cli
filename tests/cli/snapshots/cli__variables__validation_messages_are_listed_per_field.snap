@@ -1,0 +1,9 @@
+---
+source: tests/cli/variables.rs
+expression: "sandbox.run(&[\"env\", \"set\", PROJECT, \"X=\"]).transcript()"
+---
+exit: 1
+--- stdout
+--- stderr
+Gagal: Nama variabel tidak valid.
+- Nilai wajib diisi.

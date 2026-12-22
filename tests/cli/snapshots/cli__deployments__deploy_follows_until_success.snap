@@ -1,0 +1,18 @@
+---
+source: tests/cli/deployments.rs
+expression: output.transcript()
+---
+exit: 0
+--- stdout
+==> antre, menunggu giliran (kira-kira urutan ke-2)
+  * Masuk antrean
+==> build
+  * Mulai build
+  | npm ci
+  | npm run build
+  | modul 1
+  | modul 2
+  | selesai
+Deployment #13 berhasil.
+--- stderr
+Deployment #13 dibuat. Ctrl+C berhenti mengikuti; deployment tetap berjalan.

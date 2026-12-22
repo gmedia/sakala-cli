@@ -1,0 +1,9 @@
+---
+source: tests/cli/projects.rs
+expression: "sandbox.run(&[\"status\", \"tidak-ada\"]).transcript()"
+---
+exit: 5
+--- stdout
+--- stderr
+Gagal: Project `tidak-ada` tidak ada di workspace token ini.
+Lihat daftarnya dengan `sakala projects`.

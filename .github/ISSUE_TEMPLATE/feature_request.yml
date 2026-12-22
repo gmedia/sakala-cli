@@ -1,0 +1,16 @@
+name: Feature Request
+description: Usulkan kemampuan baru untuk Sakala CLI.
+title: "feat: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Masalah yang ingin diselesaikan
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Usulan
+      description: Contoh perintah dan outputnya, kalau sudah terbayang.

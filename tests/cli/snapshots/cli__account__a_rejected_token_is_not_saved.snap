@@ -1,0 +1,9 @@
+---
+source: tests/cli/account.rs
+expression: "stable(&sandbox, &output)"
+---
+exit: 3
+--- stdout
+--- stderr
+Gagal: Token tidak valid atau sudah berakhir. Buat token baru di Console.
+Setelah punya token baru, jalankan `sakala login` atau ganti SAKALA_TOKEN.

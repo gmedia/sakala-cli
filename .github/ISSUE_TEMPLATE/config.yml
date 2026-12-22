@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pertanyaan dan diskusi
+    url: https://github.com/gmedia/sakala/discussions
+    about: Tanya, usulkan ide, atau bahas rencana pekerjaan besar di sini sebelum membuka issue.
+  - name: Laporan keamanan
+    url: https://github.com/gmedia/sakala-cli/security/policy
+    about: Jangan laporkan kerentanan lewat issue publik. Ikuti kanal privat yang dijelaskan di SECURITY.md.

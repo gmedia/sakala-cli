@@ -1,0 +1,2 @@
+# Snapshots and fixtures are compared byte for byte, also on Windows.
+* text=auto eol=lf
