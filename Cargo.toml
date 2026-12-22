@@ -45,6 +45,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 insta = "1"
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 wiremock = "0.6"
