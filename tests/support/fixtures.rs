@@ -63,6 +63,7 @@ pub fn listed_project() -> Value {
     json!({
         "id": PROJECT,
         "name": "Toko Kopi",
+        "slug": "toko-kopi",
         "repository_full_name": "rina/toko-kopi",
         "repository_source": "github_installation",
         "github_installation_id": "0193a9c2-0000-7000-8000-000000000001",

@@ -24,7 +24,7 @@ fn projects_reads_every_page_and_drops_repeats() {
     let sandbox = Sandbox::new();
     let second = with(
         listed_project(),
-        json!({ "id": OTHER, "name": "Blog", "runtime_status": "sleeping", "last_deployed_at": null }),
+        json!({ "id": OTHER, "name": "Blog", "slug": "blog", "runtime_status": "sleeping", "last_deployed_at": null }),
     );
     sandbox.get(
         "/projects",
@@ -43,20 +43,23 @@ fn projects_reads_every_page_and_drops_repeats() {
 }
 
 #[test]
-fn projects_show_the_slug_when_the_api_sends_it() {
+fn a_long_slug_is_whole_and_a_missing_one_leaves_no_column() {
     let sandbox = Sandbox::new();
-    let named = with(listed_project(), json!({ "slug": "toko-kopi" }));
     let longest = "a".repeat(63);
     let long = with(listed_project(), json!({ "slug": longest }));
+    let mut older = listed_project();
+    older.as_object_mut().unwrap().remove("slug");
     sandbox.get(
         "/projects",
         [
-            Reply::new(200, page(vec![named], 1, 1)),
             Reply::new(200, page(vec![long], 1, 1)),
+            Reply::new(200, page(vec![older], 1, 1)).unchecked(),
         ],
     );
-    assert_snapshot!(sandbox.run(&["projects"]).stdout);
     assert!(sandbox.run(&["projects"]).stdout.contains(&longest));
+    let output = sandbox.run(&["projects"]);
+    assert_eq!(output.exit, Some(0));
+    assert!(!output.stdout.contains("SLUG"), "{}", output.stdout);
 }
 
 #[test]
