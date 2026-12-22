@@ -38,7 +38,7 @@ sakala deploy toko-kopi       # menunggu sampai selesai sambil menampilkan log
 sakala logs toko-kopi -f
 ```
 
-Project disebut dengan slug atau ID-nya. Isi `SAKALA_PROJECT` supaya tidak perlu menulisnya terus.
+Project disebut dengan slug atau ID-nya; keduanya ada di `sakala projects`. Isi `SAKALA_PROJECT` supaya tidak perlu menulisnya terus.
 
 | Perintah | Kegunaan |
 | --- | --- |
@@ -49,7 +49,7 @@ Project disebut dengan slug atau ID-nya. Isi `SAKALA_PROJECT` supaya tidak perlu
 | `deployments` | Riwayat deployment |
 | `rollback [PROJECT] [NOMOR] [--yes]` | Kembali ke deployment sebelumnya, atau ke nomor tertentu |
 | `logs [--since 1h] [--search TEKS] [--follow]` | Log aplikasi |
-| `logs --build [--deployment NOMOR] [--follow]` | Log build |
+| `logs --build [--deployment NOMOR] [--follow]` | Log build dan perintah rilis, tanpa output aplikasi |
 | `env list`, `env get`, `env set KEY=VALUE`, `env unset KEY` | Variabel project |
 | `completion bash` (atau `zsh`, `fish`, `powershell`, `elvish`) | Skrip completion |
 
@@ -79,13 +79,13 @@ Simpan token sebagai secret CI, lalu berikan lewat `SAKALA_TOKEN`. Token itu dip
 
 Dengan `--json`, stdout berisi data API apa adanya, sesuai [kontrak Token API](https://github.com/gmedia/sakala-api/blob/main/docs/TOKEN_API.md). `deploy --json` mencetak deployment setelah selesai, dan `logs --follow --json` mencetak satu object per baris (NDJSON). Error ditulis ke stderr sebagai `{"error":{"code","message","http_status"}}`, kadang dengan `details`.
 
-Kalau server tidak menjawab di tengah deployment, CLI menunggunya sampai 5 menit. Setelah itu ia berhenti dengan `code` `FOLLOW_INTERRUPTED`, dan `details` menyebut `deployment_id` serta `deployment_sequence`. Deployment-nya tetap berjalan, jadi periksa dulu sebelum men-deploy lagi.
+Kalau server tidak menjawab atau proxy terputus di tengah deployment, CLI menunggunya sampai 5 menit. Setelah itu ia berhenti dengan `code` `FOLLOW_INTERRUPTED`, dan `details` menyebut `deployment_id` serta `deployment_sequence`. Deployment-nya tetap berjalan, jadi periksa dulu sebelum men-deploy lagi.
 
 | Kode keluar | Arti |
 | --- | --- |
 | 0 | Berhasil |
 | 1 | Gagal, termasuk deployment yang gagal atau dibatalkan |
-| 2 | Perintah atau pilihannya salah |
+| 2 | Perintah atau pilihannya salah, atau konfirmasi rollback dijawab tidak |
 | 3 | Belum login, atau token ditolak |
 | 4 | Token atau peranmu tidak mengizinkan |
 | 5 | Tidak ditemukan |

@@ -27,7 +27,7 @@ pub fn login(app: &mut App<'_>, args: &LoginArgs) -> Result<()> {
     };
 
     let token = read_token(app, args, &base)?;
-    let client = Client::new(base, token.clone(), app.clock);
+    let client = app.client(base, token.clone());
     let data = current_token(&client)?;
     let current: CurrentToken = view(&data)?;
 
@@ -43,6 +43,7 @@ pub fn login(app: &mut App<'_>, args: &LoginArgs) -> Result<()> {
                 id: current.workspace.id.clone(),
                 name: current.workspace.name.clone(),
             },
+            created_at: current.created_at.clone(),
             expires_at: current.expires_at.clone(),
         },
     );
@@ -72,7 +73,7 @@ pub fn login(app: &mut App<'_>, args: &LoginArgs) -> Result<()> {
             store.path().display()
         ),
     )?;
-    app.warn_about_expiry(&current.expires_at)
+    app.warn_about_expiry(current.created_at.as_deref(), &current.expires_at)
 }
 
 /// From a hidden prompt, or from stdin; never from an argument, which other
@@ -128,12 +129,9 @@ pub fn logout(app: &mut App<'_>, args: &LogoutArgs) -> Result<()> {
             format!("Tidak ada profil `{name}` di komputer ini."),
         ));
     };
+    let mut revoked = false;
     if args.revoke {
-        let client = Client::new(
-            ApiUrl::parse(&profile.api_url)?,
-            profile.token.clone(),
-            app.clock,
-        );
+        let client = app.client(ApiUrl::parse(&profile.api_url)?, profile.token.clone());
         match client.revoke_token() {
             // Already expired or revoked: that is what was asked for.
             Err(error) if error.exit == Exit::Auth => {}
@@ -142,14 +140,16 @@ pub fn logout(app: &mut App<'_>, args: &LogoutArgs) -> Result<()> {
                     "Token belum dicabut dan profil `{name}` masih tersimpan."
                 )));
             }
-            Ok(()) => {}
+            Ok(()) => revoked = true,
         }
     }
     config.profiles.remove(&name);
     store.save(&config)?;
 
-    let text = if args.revoke {
+    let text = if revoked {
         format!("Token dicabut dan profil `{name}` dihapus.")
+    } else if args.revoke {
+        format!("Token sudah tidak berlaku, jadi tidak perlu dicabut. Profil `{name}` dihapus.")
     } else {
         format!("Profil `{name}` dihapus dari komputer ini.")
     };
@@ -200,7 +200,7 @@ pub fn whoami(app: &mut App<'_>) -> Result<()> {
     app.ui.fields(&fields)?;
     // A saved profile was already checked against the date in the config.
     if app.env(env::TOKEN).is_some() {
-        app.warn_about_expiry(&current.expires_at)?;
+        app.warn_about_expiry(current.created_at.as_deref(), &current.expires_at)?;
     }
     Ok(())
 }

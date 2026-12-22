@@ -1,0 +1,6 @@
+---
+source: tests/cli/projects.rs
+expression: "sandbox.run(&[\"projects\"]).stdout"
+---
+NAMA       SLUG       STATUS    ALAMAT                            DEPLOY TERAKHIR   ID
+Toko Kopi  toko-kopi  berjalan  https://toko-kopi.sakala.example  2026-12-22 10:01  0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51

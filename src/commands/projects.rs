@@ -3,10 +3,11 @@
 use uuid::Uuid;
 
 use crate::api::Client;
+use crate::api::endpoints::project_not_found;
 use crate::api::models::{Project, Uptime, view};
 use crate::app::App;
 use crate::cli::ProjectArgs;
-use crate::error::{CliError, Exit, Result, code};
+use crate::error::{CliError, Exit, Result};
 use crate::labels;
 use crate::output::Tone;
 
@@ -42,14 +43,10 @@ pub fn resolve(client: &Client<'_>, reference: &str) -> Result<String> {
                 .hint("Slug hanya berisi huruf, angka, dan `-`. Lihat alamat project di Console."),
         );
     }
-    client.project_id_by_slug(reference)?.ok_or_else(|| {
-        CliError::new(
-            Exit::NotFound,
-            code::PROJECT_NOT_FOUND,
-            format!("Project `{reference}` tidak ada di workspace token ini."),
-        )
-        .hint("Lihat daftarnya dengan `sakala projects`.")
-    })
+    // Slugs are part of a domain name: always lowercase, whatever was typed.
+    client
+        .project_id_by_slug(&reference.to_ascii_lowercase())?
+        .ok_or_else(|| project_not_found(reference))
 }
 
 pub fn short_commit(sha: Option<&str>) -> String {
@@ -70,25 +67,32 @@ pub fn list(app: &mut App<'_>) -> Result<()> {
             .ui
             .note(Tone::Plain, "Belum ada project di workspace ini.");
     }
+    let projects: Vec<Project> = projects.iter().map(view).collect::<Result<_>>()?;
+    // An older API leaves the slug out of the list.
+    let with_slug = projects.iter().any(|project| project.slug.is_some());
+    let mut headers = vec!["NAMA", "STATUS", "ALAMAT", "DEPLOY TERAKHIR", "ID"];
+    if with_slug {
+        headers.insert(1, "SLUG");
+    }
     let mut rows = Vec::new();
-    for project in &projects {
-        let project: Project = view(project)?;
+    for project in projects {
         let deployed_at = project
             .last_deployed_at
             .as_deref()
             .map_or_else(|| "-".to_owned(), |at| app.local_time(at));
-        rows.push(vec![
+        let mut row = vec![
             project.name,
             labels::runtime_status(&project.runtime_status).to_owned(),
             project.public_url,
             deployed_at,
             project.id,
-        ]);
+        ];
+        if with_slug {
+            row.insert(1, project.slug.unwrap_or_else(|| "-".to_owned()));
+        }
+        rows.push(row);
     }
-    app.ui.table(
-        &["NAMA", "STATUS", "ALAMAT", "DEPLOY TERAKHIR", "ID"],
-        &rows,
-    )
+    app.ui.table(&headers, &rows)
 }
 
 /// `--json` prints the project alone, so it stays the API's own object; uptime

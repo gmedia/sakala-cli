@@ -10,8 +10,13 @@ use crate::app::{App, env};
 use crate::cli::{DeployArgs, DeploymentsArgs, RedeployArgs, RollbackArgs};
 use crate::error::{CliError, Exit, Result, code};
 use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, PATIENCE_MINUTES, Progress};
-use crate::labels;
+use crate::labels::{self, EventText};
 use crate::output::{Tone, Ui};
+use crate::text;
+
+/// Keep a row of `deployments` within 100 columns.
+const MESSAGE_WIDTH: usize = 30;
+const TRIGGER_WIDTH: usize = 24;
 
 /// One key per command run: a retry sends the same key, a new command a new one.
 fn new_idempotency_key() -> String {
@@ -30,7 +35,7 @@ pub fn deploy(app: &mut App<'_>, args: &DeployArgs) -> Result<()> {
         args.force_build,
         &new_idempotency_key(),
     )?;
-    finish(app, &client, &id, &created, args.follow.no_follow)
+    finish(app, &client, &project, &created, args.follow.no_follow)
 }
 
 pub fn redeploy(app: &mut App<'_>, args: &RedeployArgs) -> Result<()> {
@@ -56,7 +61,7 @@ pub fn redeploy(app: &mut App<'_>, args: &RedeployArgs) -> Result<()> {
         args.force_build,
         &new_idempotency_key(),
     )?;
-    finish(app, &client, &id, &created, args.follow.no_follow)
+    finish(app, &client, &project, &created, args.follow.no_follow)
 }
 
 fn active_deployment(client: &Client<'_>, id: &str, project: &Project) -> Result<Deployment> {
@@ -89,7 +94,12 @@ pub fn list(app: &mut App<'_>, args: &DeploymentsArgs) -> Result<()> {
     let mut rows = Vec::new();
     for deployment in &found {
         let deployment: Deployment = view(deployment)?;
-        let status = labels::deployment_status(&deployment.status);
+        // Only a deployment that succeeded can be the active one.
+        let status = if deployment.is_active {
+            "aktif"
+        } else {
+            labels::deployment_status(&deployment.status)
+        };
         let created_at = deployment
             .created_at
             .as_deref()
@@ -97,14 +107,16 @@ pub fn list(app: &mut App<'_>, args: &DeploymentsArgs) -> Result<()> {
         let by = deployment.triggered_by.name.as_deref().unwrap_or("Sakala");
         rows.push(vec![
             format!("#{}", deployment.sequence),
-            if deployment.is_active {
-                format!("{status} (aktif)")
-            } else {
-                status.to_owned()
-            },
+            status.to_owned(),
             short_commit(deployment.commit_sha.as_deref()),
-            deployment.commit_message.clone().unwrap_or_default(),
-            format!("{} oleh {by}", describe_trigger(&deployment)),
+            text::cell(
+                deployment.commit_message.as_deref().unwrap_or_default(),
+                MESSAGE_WIDTH,
+            ),
+            text::cell(
+                &format!("{}, {by}", describe_trigger(&deployment)),
+                TRIGGER_WIDTH,
+            ),
             created_at,
         ]);
     }
@@ -135,8 +147,22 @@ fn parse_sequence(raw: &str) -> Option<i64> {
 
 /// A deployment by its number (`12`, `#12`) or its ID.
 pub fn find_deployment(client: &Client<'_>, project: &str, reference: &str) -> Result<Value> {
+    let not_found = |name: &str| {
+        CliError::new(
+            Exit::NotFound,
+            code::DEPLOYMENT_NOT_FOUND,
+            format!("Deployment {name} tidak ditemukan."),
+        )
+        .hint("Lihat riwayatnya dengan `sakala deployments`.")
+    };
     if let Some(id) = parse_uuid(reference) {
-        return client.deployment(project, &id);
+        return client.deployment(project, &id).map_err(|error| {
+            if error.exit == Exit::NotFound && error.code.is_none() {
+                not_found(&format!("`{id}`"))
+            } else {
+                error
+            }
+        });
     }
     let sequence = parse_sequence(reference).ok_or_else(|| {
         CliError::usage(format!(
@@ -145,14 +171,7 @@ pub fn find_deployment(client: &Client<'_>, project: &str, reference: &str) -> R
     })?;
     client
         .deployment_by_sequence(project, sequence)?
-        .ok_or_else(|| {
-            CliError::new(
-                Exit::NotFound,
-                code::DEPLOYMENT_NOT_FOUND,
-                format!("Deployment #{sequence} tidak ditemukan."),
-            )
-            .hint("Lihat riwayatnya dengan `sakala deployments`.")
-        })
+        .ok_or_else(|| not_found(&format!("#{sequence}")))
 }
 
 pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
@@ -167,8 +186,9 @@ pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
     };
 
     if !args.yes {
+        let pauses = project.auto_deploy && project.auto_deploy_pause.is_none();
         let question = format!(
-            "Rollback {} ke deployment #{} (commit {} {}, dibuat {})? Auto-deploy akan dijeda. [y/T]",
+            "Rollback {} ke deployment #{} (commit {} {}, dibuat {})?{} [y/T]",
             project.name,
             target.sequence,
             short_commit(target.commit_sha.as_deref()),
@@ -177,11 +197,16 @@ pub fn rollback(app: &mut App<'_>, args: &RollbackArgs) -> Result<()> {
                 .created_at
                 .as_deref()
                 .map_or_else(|| "-".to_owned(), |at| app.local_time(at)),
+            if pauses {
+                " Auto-deploy akan dijeda."
+            } else {
+                ""
+            },
         );
         confirm(app, &question)?;
     }
     let created = client.rollback(&id, &target.id, &new_idempotency_key())?;
-    finish(app, &client, &id, &created, args.follow.no_follow)
+    finish(app, &client, &project, &created, args.follow.no_follow)
 }
 
 /// `[PROJECT] [DEPLOYMENT]`. With `SAKALA_PROJECT` set, a single number or ID is
@@ -217,7 +242,9 @@ fn confirm(app: &mut App<'_>, question: &str) -> Result<()> {
     ) {
         Ok(())
     } else {
-        Err(CliError::usage(
+        Err(CliError::new(
+            Exit::Usage,
+            code::CANCELLED,
             "Rollback dibatalkan, tidak ada yang berubah.",
         ))
     }
@@ -268,7 +295,7 @@ fn previous_deployment(client: &Client<'_>, id: &str, project: &Project) -> Resu
 fn finish(
     app: &mut App<'_>,
     client: &Client<'_>,
-    project: &str,
+    project: &Project,
     created: &Value,
     no_follow: bool,
 ) -> Result<()> {
@@ -298,9 +325,11 @@ fn finish(
     let mut printer = ProgressPrinter::default();
     let ui = &mut app.ui;
     let last = DeploymentFollow {
-        project,
+        project: &project.id,
         deployment: &deployment.id,
         process: None,
+        // An app that does not start says why in its own output.
+        build_only: false,
         events: show_progress,
         logs: if show_progress {
             LogAccess::Optional
@@ -317,7 +346,7 @@ fn finish(
         }
     })
     .map_err(|error| interrupted(error, &deployment))?;
-    report_result(app, &last)
+    report_result(app, project, &last)
 }
 
 /// The deployment goes on without us. A script needs to know that it exists, or
@@ -351,7 +380,7 @@ pub fn note_reconnecting(ui: &mut Ui<'_>) -> Result<()> {
     )
 }
 
-fn report_result(app: &mut App<'_>, last: &Value) -> Result<()> {
+fn report_result(app: &mut App<'_>, project: &Project, last: &Value) -> Result<()> {
     let deployment: Deployment = view(last)?;
     if app.ui.json {
         app.ui.json(last)?;
@@ -363,7 +392,9 @@ fn report_result(app: &mut App<'_>, last: &Value) -> Result<()> {
                 return Ok(());
             }
             app.ui
-                .line(Tone::Good, &format!("Deployment #{number} berhasil."))
+                .line(Tone::Good, &format!("Deployment #{number} berhasil."))?;
+            app.ui
+                .line(Tone::Plain, &format!("Alamat: {}", project.public_url))
         }
         Deployment::CANCELLED => Err(CliError::failure(
             code::DEPLOYMENT_CANCELLED,
@@ -403,15 +434,24 @@ impl ProgressPrinter {
             Progress::Status(deployment) => self.status(ui, deployment),
             Progress::Event(event) => {
                 let event: DeploymentEvent = view(event)?;
+                let kind = event.kind.as_deref().unwrap_or_default();
+                let message = match labels::event(kind) {
+                    EventText::Covered => return Ok(()),
+                    EventText::Known(text) => text,
+                    EventText::Unknown => &event.message,
+                };
                 let tone = match event.level.as_str() {
                     "error" => Tone::Bad,
                     "warning" => Tone::Warning,
                     _ => Tone::Dim,
                 };
-                ui.line(tone, &format!("  * {}", event.message))
+                ui.line(tone, &format!("  * {message}"))
             }
             Progress::Log(line) => {
                 let line: LogLine = view(line)?;
+                if line.process.is_none() && labels::is_status_sentence(&line.message) {
+                    return Ok(());
+                }
                 ui.line(Tone::Plain, &format!("  | {}", line.message))
             }
             Progress::Incomplete => ui.note(

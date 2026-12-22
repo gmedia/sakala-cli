@@ -14,5 +14,6 @@ exit: 0
   | modul 2
   | selesai
 Deployment #13 berhasil.
+Alamat: https://toko-kopi.sakala.example
 --- stderr
 Deployment #13 dibuat. Ctrl+C berhenti mengikuti; deployment tetap berjalan.

@@ -1,6 +1,6 @@
 //! The real executable: process environment, streams, and exit codes.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
 
 fn sakala(args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
@@ -50,6 +50,42 @@ fn the_environment_is_read() {
     assert_eq!(output.status.code(), Some(3));
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "TOKEN_FORMAT");
+}
+
+/// `CONNECT proxy failed` used to be final, so a proxy that went away for a
+/// second ended `deploy` while an API that did was waited for.
+#[test]
+fn a_proxy_that_hangs_up_is_tried_again() {
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&attempts);
+    std::thread::spawn(move || {
+        for connection in proxy.incoming() {
+            // Read the CONNECT first: closing with unread data is a reset.
+            let _ = connection.unwrap().read(&mut [0; 1024]);
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let token = format!("skl_pat_{}{}", "Contoh0123".repeat(4), "0badcafe");
+    let env = [
+        ("SAKALA_TOKEN", token.as_str()),
+        ("SAKALA_API_URL", "https://127.0.0.1:9"),
+        ("HTTPS_PROXY", address.as_str()),
+        ("NO_PROXY", ""),
+        ("no_proxy", ""),
+    ];
+    let output = sakala(&["projects", "--json"], &env, "");
+    assert_eq!(output.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "NETWORK");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("proxy")
+    );
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 
 #[cfg(unix)]

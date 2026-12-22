@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::support::contract::Contract;
-use crate::support::fixtures::{current_token, page, project_path, with};
+use crate::support::fixtures::{PROJECT, current_token, page, project_path, with};
 use crate::support::{Reply, Sandbox, token};
 
 fn too_many(retry_after: &str) -> Reply {
@@ -50,6 +50,64 @@ fn a_get_waits_for_retry_after() {
         output.sleeps,
         [Duration::from_secs(7), Duration::from_secs(10)]
     );
+    for wait in ["dalam 7 detik", "dalam 10 detik"] {
+        assert!(output.stderr.contains(wait), "{}", output.stderr);
+    }
+    for silent in ["--quiet", "--json"] {
+        let sandbox = Sandbox::new();
+        sandbox.get("/token", [too_many("7"), Reply::ok(current_token())]);
+        assert_eq!(sandbox.run(&["whoami", silent]).stderr, "");
+    }
+}
+
+#[test]
+fn a_long_wait_the_server_asks_for_is_announced() {
+    let sandbox = Sandbox::new();
+    let down = || Reply::error(503, "Service Unavailable").unchecked();
+    sandbox.get(
+        "/token",
+        [
+            down(),
+            down().header("Retry-After", 30),
+            Reply::ok(current_token()),
+        ],
+    );
+    let output = sandbox.run(&["whoami"]);
+    assert_eq!(output.stderr.matches("Dicoba lagi").count(), 1);
+    assert!(output.stderr.contains("30 detik"), "{}", output.stderr);
+}
+
+#[test]
+fn a_slow_request_says_that_it_is_still_waiting() {
+    let slow = || Reply::ok(current_token()).after(Duration::from_millis(1500));
+    for (args, notices) in [
+        (&["whoami"][..], 1),
+        (&["whoami", "--quiet"], 0),
+        (&["whoami", "--json"], 0),
+    ] {
+        let mut sandbox = Sandbox::new();
+        sandbox.slow_after = Duration::from_millis(100);
+        sandbox.get("/token", [slow()]);
+        let output = sandbox.run(args);
+        assert_eq!(output.exit, Some(0), "{}", output.transcript());
+        let found = output.stderr.matches("masih ditunggu").count();
+        assert_eq!(found, notices, "{}", output.stderr);
+    }
+}
+
+#[test]
+fn a_name_that_does_not_resolve_is_explained() {
+    let mut sandbox = Sandbox::new();
+    // `.invalid` never resolves (RFC 6761).
+    let url = "https://api.sakala.invalid";
+    sandbox.env.insert("SAKALA_API_URL".into(), url.into());
+    let output = sandbox.run(&["projects"]);
+    assert_eq!(output.exit, Some(1));
+    assert!(
+        output.stderr.contains("Alamat server tidak ditemukan"),
+        "{}",
+        output.stderr
+    );
 }
 
 #[test]
@@ -82,6 +140,38 @@ fn other_client_errors_are_not_repeated() {
         assert_eq!(output.exit, Some(exit), "{status}");
         assert_eq!(sandbox.seen().len(), 1);
     }
+}
+
+/// Laravel's own sentence, for a viewer or a project of another workspace.
+#[test]
+fn a_refusal_without_a_code_is_explained_in_indonesian() {
+    let sandbox = Sandbox::new();
+    sandbox.on(
+        "POST",
+        &project_path("/environment-variables"),
+        [Reply::error(403, "This action is unauthorized.")],
+    );
+    sandbox.get(
+        &project_path("/environment-variables"),
+        [Reply::new(200, json!({ "data": [] }))],
+    );
+    let output = sandbox.run(&["env", "set", PROJECT, "A=1"]);
+    assert_eq!(output.exit, Some(4));
+    assert!(!output.stderr.contains("unauthorized"), "{}", output.stderr);
+    assert!(output.stderr.contains("Peran"), "{}", output.stderr);
+    assert!(output.stderr.contains("workspace lain"));
+    assert!(output.stderr.contains("sakala whoami"));
+
+    let output = sandbox.run(&["env", "set", PROJECT, "A=1", "--json"]);
+    let error = &output.error_json()["error"];
+    assert_eq!(error["http_status"], 403);
+    assert_eq!(error["code"], json!(null));
+
+    // One that says something of its own stays.
+    let sandbox = Sandbox::new();
+    let reason = "Repository GitHub ini tidak tersedia untuk akunmu.";
+    sandbox.get("/projects", [Reply::error(403, reason)]);
+    assert!(sandbox.run(&["projects"]).stderr.contains(reason));
 }
 
 #[test]

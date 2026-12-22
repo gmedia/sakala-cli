@@ -1,5 +1,7 @@
 //! Sending requests: headers, redirects, timeouts, retries, and errors.
 
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBuilder};
@@ -14,6 +16,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 use super::ApiUrl;
 use crate::clock::Clock;
 use crate::error::{CliError, Exit, Result, code};
+use crate::output::{Notes, Tone};
 use crate::token::{self, Token};
 
 const JSON: &str = "application/json";
@@ -31,6 +34,12 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(8);
 /// The rate limit window is a minute; a server asking for more than that gets
 /// its answer shown instead of a CLI that looks frozen.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(65);
+/// A server asking for a longer wait than this makes the CLI look frozen.
+const LONG_WAIT: Duration = Duration::from_secs(3);
+
+/// What Laravel says when a policy refuses and gives no reason of its own.
+const REFUSALS_WITHOUT_A_REASON: [&str; 3] =
+    ["This action is unauthorized.", "Forbidden", "Forbidden."];
 
 pub struct Request<'a> {
     method: Method,
@@ -69,6 +78,10 @@ impl<'a> Request<'a> {
         self
     }
 
+    pub fn segments(&self) -> &[&'a str] {
+        &self.segments
+    }
+
     /// Sending it twice cannot do something twice.
     fn is_repeatable(&self) -> bool {
         self.method == Method::GET || self.idempotency_key.is_some()
@@ -77,7 +90,7 @@ impl<'a> Request<'a> {
 
 struct Reply {
     status: u16,
-    retry_after: Option<Duration>,
+    retry_after: Option<String>,
     location: Option<String>,
     body: Vec<u8>,
 }
@@ -93,10 +106,11 @@ pub struct Client<'a> {
     base: ApiUrl,
     token: Token,
     clock: &'a dyn Clock,
+    notes: Notes<'a>,
 }
 
 impl<'a> Client<'a> {
-    pub fn new(base: ApiUrl, token: Token, clock: &'a dyn Clock) -> Self {
+    pub fn new(base: ApiUrl, token: Token, clock: &'a dyn Clock, notes: Notes<'a>) -> Self {
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             // The API never redirects. Following one would send the request,
@@ -123,6 +137,7 @@ impl<'a> Client<'a> {
             base,
             token,
             clock,
+            notes,
         }
     }
 
@@ -157,10 +172,12 @@ impl<'a> Client<'a> {
             .with_max_times(MAX_RETRIES)
             .with_jitter()
             .build();
+        let mut number = 0;
         loop {
-            let outcome = self.attempt(request);
+            number += 1;
+            let outcome = self.attempt(request, number);
             let (transient, retry_after) = match &outcome {
-                Ok(reply) => (is_transient(reply.status), reply.retry_after),
+                Ok(reply) => (is_transient(reply.status), self.retry_after(reply)),
                 Err(error) => (error.transient, None),
             };
             if !transient || !request.is_repeatable() {
@@ -173,11 +190,32 @@ impl<'a> Client<'a> {
             if wait > MAX_RETRY_AFTER {
                 return outcome;
             }
+            let seconds = wait.as_secs_f64().ceil();
+            if matches!(&outcome, Ok(reply) if reply.status == 429) {
+                self.say(&format!(
+                    "Kena rate limit. Dicoba lagi dalam {seconds} detik."
+                ));
+            } else if retry_after.is_some_and(|asked| asked >= LONG_WAIT) {
+                self.say(&format!(
+                    "Server sedang bermasalah. Dicoba lagi dalam {seconds} detik."
+                ));
+            }
             self.clock.sleep(wait);
         }
     }
 
-    fn attempt(&self, request: &Request<'_>) -> std::result::Result<Reply, TransportError> {
+    /// Stderr being gone is no reason to give up the request.
+    fn say(&self, text: &str) {
+        let _ = self.notes.note(Tone::Dim, text);
+    }
+
+    /// The exchange runs on a thread of its own, so this one can tell the user
+    /// when it takes long.
+    fn attempt(
+        &self,
+        request: &Request<'_>,
+        number: usize,
+    ) -> std::result::Result<Reply, TransportError> {
         let url = self.base.endpoint(&request.segments, &request.query);
         let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
             .expect("a parsed token is plain ASCII");
@@ -191,42 +229,26 @@ impl<'a> Client<'a> {
         if let Some(key) = request.idempotency_key {
             builder = builder.header(IDEMPOTENCY_KEY, key);
         }
-        let response = match &request.body {
-            Some(body) => builder
-                .header(CONTENT_TYPE, JSON)
-                .body(body.to_string())
-                .map_err(ureq::Error::from)
-                .and_then(|request| self.agent.run(request)),
-            None => builder
-                .body(())
-                .map_err(ureq::Error::from)
-                .and_then(|request| self.agent.run(request)),
-        };
-        let mut response = response.map_err(|error| describe(&error))?;
-        let headers = response.headers();
-        let retry_after = self.retry_after(headers);
-        let location = headers
-            .get(LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY_BYTES)
-            .read_to_vec()
-            .map_err(|error| describe(&error))?;
-        Ok(Reply {
-            status,
-            retry_after,
-            location,
-            body,
+        let body = request.body.as_ref().map(Value::to_string);
+        let agent = &self.agent;
+        let (sender, receiver) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || sender.send(exchange(agent, builder, body)));
+            let mut outcome = receiver.recv_timeout(self.clock.patience_with_a_request());
+            if matches!(outcome, Err(RecvTimeoutError::Timeout)) {
+                self.say(&match number {
+                    1 => "Server belum menjawab, masih ditunggu.".to_owned(),
+                    _ => format!("Server belum menjawab, masih ditunggu (percobaan ke-{number})."),
+                });
+                outcome = receiver.recv().map_err(RecvTimeoutError::from);
+            }
+            outcome.expect("the exchange always has an outcome")
         })
     }
 
     /// Seconds or an HTTP date.
-    fn retry_after(&self, headers: &HeaderMap) -> Option<Duration> {
-        let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    fn retry_after(&self, reply: &Reply) -> Option<Duration> {
+        let raw = reply.retry_after.as_deref()?.trim();
         if let Ok(seconds) = raw.parse() {
             return Some(Duration::from_secs(seconds));
         }
@@ -275,8 +297,47 @@ impl<'a> Client<'a> {
             Some(Value::Object(fields)) => fields,
             _ => Map::new(),
         };
-        Err(api_error(status, fields, reply.retry_after))
+        Err(api_error(status, fields, self.retry_after(reply)))
     }
+}
+
+/// Sends one request and reads its whole reply.
+fn exchange(
+    agent: &ureq::Agent,
+    builder: http::request::Builder,
+    body: Option<String>,
+) -> std::result::Result<Reply, TransportError> {
+    let response = match body {
+        Some(body) => builder
+            .header(CONTENT_TYPE, JSON)
+            .body(body)
+            .map_err(ureq::Error::from)
+            .and_then(|request| agent.run(request)),
+        None => builder
+            .body(())
+            .map_err(ureq::Error::from)
+            .and_then(|request| agent.run(request)),
+    };
+    let mut response = response.map_err(|error| describe(&error))?;
+    let text = |headers: &HeaderMap, name| {
+        let value: &HeaderValue = headers.get(name)?;
+        value.to_str().ok().map(str::to_owned)
+    };
+    let retry_after = text(response.headers(), RETRY_AFTER);
+    let location = text(response.headers(), LOCATION);
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_BODY_BYTES)
+        .read_to_vec()
+        .map_err(|error| describe(&error))?;
+    Ok(Reply {
+        status,
+        retry_after,
+        location,
+        body,
+    })
 }
 
 fn is_transient(status: u16) -> bool {
@@ -314,6 +375,22 @@ fn redact_value(value: &mut Value, secret: &str) {
     }
 }
 
+const HOST_NOT_FOUND: &str =
+    "Alamat server tidak ditemukan. Periksa koneksi internet dan alamat API.";
+
+/// The standard library has no error kind for a name that does not resolve:
+/// on Unix only its text tells, on Windows the Winsock codes from
+/// `WSAHOST_NOT_FOUND` to `WSANO_DATA`.
+fn is_failed_lookup(error: &std::io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(error.raw_os_error(), Some(11001..=11004))
+    } else {
+        error
+            .to_string()
+            .starts_with("failed to lookup address information")
+    }
+}
+
 fn describe(error: &ureq::Error) -> TransportError {
     use ureq::Error;
 
@@ -321,8 +398,12 @@ fn describe(error: &ureq::Error) -> TransportError {
         Error::Timeout(_) | Error::BodyStalled => {
             ("Server tidak menjawab tepat waktu.".to_owned(), true)
         }
-        Error::HostNotFound => (
-            "Alamat server tidak ditemukan. Periksa koneksi internet dan alamat API.".to_owned(),
+        Error::HostNotFound => (HOST_NOT_FOUND.to_owned(), true),
+        Error::Io(error) if is_failed_lookup(error) => (HOST_NOT_FOUND.to_owned(), true),
+        // Also when the proxy answers with an error: it says that for a server
+        // it cannot reach.
+        Error::ConnectProxyFailed(reason) => (
+            format!("Tidak bisa terhubung ke server lewat proxy: {reason}"),
             true,
         ),
         Error::ConnectionFailed => ("Tidak bisa terhubung ke server.".to_owned(), true),
@@ -348,10 +429,18 @@ fn api_error(
         Some(Value::String(text)) if !text.is_empty() => Some(text),
         _ => None,
     };
-    let message = take_text("message");
     let code = take_text("code");
-
+    let mut message = take_text("message");
     let mut hints = Vec::new();
+    if status == 403
+        && code.is_none()
+        && message
+            .as_deref()
+            .is_none_or(|text| REFUSALS_WITHOUT_A_REASON.contains(&text))
+    {
+        message = None;
+        hints.push("Lihat peran dan workspace token ini dengan `sakala whoami`.".to_owned());
+    }
     let mut error = CliError {
         exit: Exit::from_status(status),
         message: message.unwrap_or_else(|| fallback_message(status)),
@@ -401,7 +490,9 @@ fn api_error(
 fn fallback_message(status: u16) -> String {
     match status {
         401 => "Token tidak valid atau sudah berakhir.".to_owned(),
-        403 => "Akses ditolak.".to_owned(),
+        403 => "Peranmu di workspace ini tidak mengizinkannya, atau project-nya milik \
+                workspace lain."
+            .to_owned(),
         404 => "Tidak ditemukan.".to_owned(),
         500..=599 => format!("Server sedang bermasalah (HTTP {status})."),
         _ => format!("Server menjawab HTTP {status}."),

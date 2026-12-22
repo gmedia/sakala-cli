@@ -39,7 +39,14 @@ pub fn run(args: Vec<OsString>, host: Host<'_>) -> u8 {
                 commands::run(&mut app, cli.command).and_then(|()| Ok(app.ui.out.flush()?));
             report(&mut app, result)
         }
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                    | ErrorKind::DisplayVersion
+            ) =>
+        {
             let result = write!(host.stdout, "{}", cli::help_text(&error)).map_err(CliError::from);
             let mut app = App::new(host, GlobalArgs::default());
             report(&mut app, result)

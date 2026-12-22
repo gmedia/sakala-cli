@@ -3,7 +3,7 @@ use std::fs;
 use insta::assert_snapshot;
 use serde_json::{Value, json};
 
-use crate::support::fixtures::{current_token, with};
+use crate::support::fixtures::{current_token, page, with};
 use crate::support::{Output, Reply, Sandbox, token};
 
 fn logged_in() -> Sandbox {
@@ -45,6 +45,7 @@ fn login_saves_a_profile_that_later_commands_use() {
                 "api_url": sandbox.url(),
                 "token": token(),
                 "workspace": { "id": current_token()["workspace"]["id"], "name": "Toko Kopi" },
+                "created_at": "2026-12-22T03:00:00+00:00",
                 "expires_at": "2027-01-21T03:00:00+00:00"
             }}
         })
@@ -66,16 +67,62 @@ fn an_expiring_token_and_inactive_scopes_are_pointed_out() {
     let sandbox = Sandbox::new();
     let soon = with(
         current_token(),
-        json!({ "expires_at": "2026-12-25T03:00:00+00:00", "inactive_scopes": ["deploy"] }),
+        json!({
+            "created_at": "2026-10-01T03:00:00+00:00",
+            "expires_at": "2026-12-25T03:20:00+00:00",
+            "inactive_scopes": ["deploy"]
+        }),
     );
     sandbox.get("/token", [Reply::ok(soon)]);
     let output = sandbox.run(&["whoami"]);
     assert!(output.stdout.contains("Tidak aktif"), "{}", output.stdout);
     assert!(
-        output.stderr.contains("2026-12-25 10:00"),
+        output
+            .stderr
+            .contains("berlaku sampai 2026-12-25 10:20 (3 hari lagi)"),
         "{}",
         output.stderr
     );
+}
+
+/// Warned about when little is left of the token's own lifetime.
+#[test]
+fn a_fresh_token_is_quiet_whatever_its_lifetime() {
+    for (created, expires, warned) in [
+        // Seven days, made just now, and with a day left.
+        ("2026-12-22T03:00:00", "2026-12-29T03:00:00", false),
+        ("2026-12-16T03:10:00", "2026-12-23T03:10:00", true),
+        // Ninety days: eight and six days left.
+        ("2026-10-01T03:10:00", "2026-12-30T03:10:00", false),
+        ("2026-09-29T03:10:00", "2026-12-28T03:10:00", true),
+        // One day, made just now, and with two hours left.
+        ("2026-12-22T03:00:00", "2026-12-23T03:00:00", false),
+        ("2026-12-21T05:10:00", "2026-12-22T05:10:00", true),
+    ] {
+        let mut sandbox = Sandbox::logged_out();
+        sandbox.stdin = token();
+        let current = with(
+            current_token(),
+            json!({ "created_at": format!("{created}+00:00"), "expires_at": format!("{expires}+00:00") }),
+        );
+        sandbox
+            .get("/token", [Reply::ok(current)])
+            .get("/projects", [Reply::new(200, page(vec![], 1, 1))]);
+        let login = sandbox.run(&["login", "--api-url", &sandbox.url()]);
+        assert_eq!(login.exit, Some(0), "{}", login.transcript());
+        // The saved profile knows the lifetime too.
+        let later = sandbox.run(&["projects"]);
+        for output in [&login, &later] {
+            assert_eq!(
+                output.stderr.contains("Buat ulang"),
+                warned,
+                "{expires}: {}",
+                output.stderr
+            );
+        }
+        assert!(!later.stderr.contains("berakhir"));
+        assert_eq!(later.stderr.contains("berlaku sampai"), warned);
+    }
 }
 
 #[test]
@@ -185,6 +232,22 @@ fn logout_forgets_the_profile_and_revokes_only_when_asked() {
     sandbox.on("DELETE", "/token", [Reply::empty()]);
     assert_eq!(sandbox.run(&["logout", "--revoke"]).exit, Some(0));
     assert_eq!(sandbox.seen_on("DELETE", "/token").len(), 1);
+    assert_eq!(saved(&sandbox)["profiles"], json!({}));
+}
+
+#[test]
+fn revoking_a_token_that_already_ended_does_not_claim_to_have_done_it() {
+    let sandbox = logged_in();
+    let ended = json!({ "message": "Token sudah berakhir.", "code": "TOKEN_INVALID" });
+    sandbox.on("DELETE", "/token", [Reply::new(401, ended)]);
+    let output = sandbox.run(&["logout", "--revoke"]);
+    assert_eq!(output.exit, Some(0));
+    assert!(
+        output.stderr.contains("sudah tidak berlaku"),
+        "{}",
+        output.stderr
+    );
+    assert!(!output.stderr.contains("Token dicabut"));
     assert_eq!(saved(&sandbox)["profiles"], json!({}));
 }
 

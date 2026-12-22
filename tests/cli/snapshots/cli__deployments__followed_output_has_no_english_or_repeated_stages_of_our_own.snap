@@ -1,0 +1,11 @@
+---
+source: tests/cli/deployments.rs
+expression: "sandbox.run(&[\"deploy\", PROJECT]).stdout"
+---
+==> menyalakan aplikasi
+  * Memakai image deployment sebelumnya, tanpa build.
+  * Something this version does not know.
+  | [docker-run] 9df2c95e14a3
+  | [runtime] Deployment succeeded.
+Deployment #13 berhasil.
+Alamat: https://toko-kopi.sakala.example

@@ -39,6 +39,7 @@ pub struct Reply {
     headers: Vec<(&'static str, String)>,
     /// Outside the contract on purpose: a proxy's error page, a newer API.
     unchecked: bool,
+    delay: Duration,
 }
 
 impl Reply {
@@ -48,6 +49,7 @@ impl Reply {
             body,
             headers: Vec::new(),
             unchecked: false,
+            delay: Duration::ZERO,
         }
     }
 
@@ -69,6 +71,11 @@ impl Reply {
 
     pub fn header(mut self, name: &'static str, value: impl ToString) -> Self {
         self.headers.push((name, value.to_string()));
+        self
+    }
+
+    pub fn after(mut self, delay: Duration) -> Self {
+        self.delay = delay;
         self
     }
 
@@ -167,7 +174,7 @@ impl Respond for Responder {
         }
         script.problems.append(&mut problems);
 
-        let mut response = ResponseTemplate::new(reply.status);
+        let mut response = ResponseTemplate::new(reply.status).set_delay(reply.delay);
         if !reply.body.is_null() {
             response = response.set_body_json(&reply.body);
         }
@@ -184,6 +191,7 @@ pub struct FakeClock {
     pub sleeps: RefCell<Vec<Duration>>,
     /// Ends an endless follow the way Ctrl+C would: by not coming back.
     stop_after: Option<usize>,
+    slow_after: Duration,
 }
 
 struct Interrupted;
@@ -200,6 +208,10 @@ impl Clock for FakeClock {
         if self.stop_after == Some(self.sleeps.borrow().len()) {
             std::panic::resume_unwind(Box::new(Interrupted));
         }
+    }
+
+    fn patience_with_a_request(&self) -> Duration {
+        self.slow_after
     }
 }
 
@@ -242,6 +254,9 @@ pub struct Sandbox {
     /// What is typed at the hidden prompt.
     pub typed_secret: Option<String>,
     pub stop_after_sleeps: Option<usize>,
+    /// When a request counts as slow. Far away, so a busy machine changes no
+    /// output, except in the test about it.
+    pub slow_after: Duration,
     dir: tempfile::TempDir,
     server: MockServer,
     script: Arc<Mutex<Script>>,
@@ -284,6 +299,7 @@ impl Sandbox {
             color: false,
             typed_secret: None,
             stop_after_sleeps: None,
+            slow_after: Duration::from_secs(600),
             dir: tempfile::tempdir().unwrap(),
             server,
             script,
@@ -331,6 +347,7 @@ impl Sandbox {
             now: RefCell::new(NOW.parse().unwrap()),
             sleeps: RefCell::default(),
             stop_after: self.stop_after_sleeps,
+            slow_after: self.slow_after,
         };
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let mut stdin = Cursor::new(self.stdin.clone().into_bytes());

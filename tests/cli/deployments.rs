@@ -110,6 +110,67 @@ fn deploy_follows_until_success() {
     assert_eq!(cursors, [None, None, next, next, next]);
 }
 
+fn typed_event(sequence: i64, kind: &str, message: &str) -> Value {
+    with(event(sequence, message), json!({ "type": kind }))
+}
+
+/// What a real deployment that reuses an image sends.
+#[test]
+fn followed_output_has_no_english_or_repeated_stages_of_our_own() {
+    let sandbox = sandbox();
+    let events = vec![
+        typed_event(1, "command.claimed", "Agent claimed command."),
+        typed_event(
+            2,
+            "deployment.resources.resolved",
+            "Runtime resource request passed node safety checks.",
+        ),
+        typed_event(
+            3,
+            "deployment.image.reused",
+            "Starting from the image of the earlier deployment; no build needed.",
+        ),
+        typed_event(
+            4,
+            "deployment.container.started",
+            "Starting candidate application container.",
+        ),
+        typed_event(
+            5,
+            "deployment.jenis.baru",
+            "Something this version does not know.",
+        ),
+        typed_event(6, "deployment.succeeded", "Deployment succeeded."),
+    ];
+    let lines = vec![
+        build_line(1, "[docker-run] 9df2c95e14a3"),
+        build_line(2, "[runtime] Deployment succeeded."),
+        build_line(3, "Deployment succeeded."),
+    ];
+    sandbox
+        .on(
+            "POST",
+            &project_path("/deployments"),
+            [Reply::created(queued(13))],
+        )
+        .get(
+            &deployment_path(13, ""),
+            [
+                Reply::ok(running_deployment(13, "deploying")),
+                Reply::ok(live_deployment(13)),
+            ],
+        )
+        .get(
+            &deployment_path(13, "/events"),
+            [Reply::new(200, cursor_page(events, None))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [Reply::new(200, cursor_page(lines, None))],
+        );
+    assert_snapshot!(sandbox.run(&["deploy", PROJECT]).stdout);
+}
+
 #[test]
 fn a_failed_deployment_exits_1_with_the_reason() {
     let sandbox = sandbox();
@@ -412,13 +473,49 @@ fn rollback_does_nothing_without_a_clear_yes() {
     sandbox.stdin_is_terminal = true;
     for answer in ["\n", "", "t\n", "tidak\n"] {
         sandbox.stdin = answer.into();
-        assert_eq!(
-            sandbox.run(&["rollback", PROJECT]).exit,
-            Some(2),
-            "{answer:?}"
-        );
+        let output = sandbox.run(&["rollback", PROJECT]);
+        assert_eq!(output.exit, Some(2), "{answer:?}");
+        assert!(output.stderr.contains("Rollback dibatalkan"));
+        assert!(!output.stderr.contains("Gagal"), "{}", output.stderr);
     }
     assert!(sandbox.seen().iter().all(|seen| seen.method == "GET"));
+}
+
+#[test]
+fn rollback_only_mentions_auto_deploy_when_it_is_on() {
+    let paused = json!({ "auto_deploy_pause": {
+        "paused_at": "2026-12-22T03:00:00+00:00", "reason": "rollback",
+        "deployment_id": null, "deployment_sequence": null, "held_push_count": 0
+    }});
+    for off in [json!({ "auto_deploy": false }), paused] {
+        let mut sandbox = Sandbox::new();
+        sandbox.stdin_is_terminal = true;
+        sandbox
+            .get(&project_path(""), [Reply::ok(with(project(), off))])
+            .get(
+                &project_path("/deployments"),
+                [Reply::new(200, page(vec![deployment(8)], 1, 1))],
+            );
+        let output = sandbox.run(&["rollback", PROJECT, "8"]);
+        assert!(output.stderr.contains("Rollback Toko Kopi"));
+        assert!(!output.stderr.contains("Auto-deploy"), "{}", output.stderr);
+    }
+}
+
+#[test]
+fn an_unknown_deployment_id_points_to_the_history() {
+    let sandbox = sandbox();
+    sandbox.get(
+        &deployment_path(8, ""),
+        [Reply::error(404, "Data tidak ditemukan.")],
+    );
+    let output = sandbox.run(&["rollback", PROJECT, &deployment_id(8), "--yes"]);
+    assert_eq!(output.exit, Some(5));
+    assert!(
+        output.stderr.contains("`sakala deployments`"),
+        "{}",
+        output.stderr
+    );
 }
 
 #[test]

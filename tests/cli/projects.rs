@@ -43,6 +43,60 @@ fn projects_reads_every_page_and_drops_repeats() {
 }
 
 #[test]
+fn projects_show_the_slug_when_the_api_sends_it() {
+    let sandbox = Sandbox::new();
+    let named = with(listed_project(), json!({ "slug": "toko-kopi" }));
+    sandbox.get("/projects", [Reply::new(200, page(vec![named], 1, 1))]);
+    assert_snapshot!(sandbox.run(&["projects"]).stdout);
+}
+
+#[test]
+fn a_slug_is_found_however_it_is_typed() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .get(
+            "/projects",
+            [Reply::new(200, page(vec![listed_project()], 1, 1))],
+        )
+        .get(&project_path(""), [Reply::ok(project())])
+        .get(
+            &project_path("/uptime"),
+            [Reply::error(404, "Data tidak ditemukan.")],
+        );
+    assert_eq!(sandbox.run(&["status", "Toko-Kopi"]).exit, Some(0));
+    assert_eq!(sandbox.seen()[0].query["slug"], "toko-kopi");
+}
+
+#[test]
+fn an_unknown_id_is_named_in_every_command() {
+    let sandbox = Sandbox::new();
+    let missing = || [Reply::error(404, "Data tidak ditemukan.")];
+    for path in [
+        "",
+        "/deployments",
+        "/runtime-logs",
+        "/environment-variables",
+    ] {
+        sandbox.get(&project_path(path), missing());
+    }
+    for args in [
+        &["status", PROJECT][..],
+        &["deployments", PROJECT],
+        &["logs", PROJECT],
+        &["env", "list", PROJECT],
+        &["deploy", PROJECT],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.exit, Some(5), "{args:?}");
+        assert!(output.stderr.contains(PROJECT), "{}", output.stderr);
+        assert!(output.stderr.contains("`sakala projects`"));
+    }
+    let error = &sandbox.run(&["status", PROJECT, "--json"]).error_json()["error"];
+    assert_eq!(error["code"], "PROJECT_NOT_FOUND");
+    assert_eq!(error["http_status"], 404);
+}
+
+#[test]
 fn an_empty_workspace_is_not_an_error() {
     let sandbox = Sandbox::new();
     sandbox.get("/projects", [Reply::new(200, page(vec![], 1, 1))]);

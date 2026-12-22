@@ -16,6 +16,8 @@ use crate::follow::{
 };
 use crate::output::Tone;
 
+/// The API's name for lines that carry no process.
+const WEB_PROCESS: &str = "web";
 const DEFAULT_RUNTIME_LINES: u16 = 100;
 const DEFAULT_BUILD_LINES: u16 = 1000;
 
@@ -102,6 +104,9 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
         }
     };
     let process = args.process.as_deref();
+    // The build has no process of its own; asked for by name, a worker or a job
+    // is what the user wants to read.
+    let build_only = process.is_none_or(|process| process == WEB_PROCESS);
 
     if args.follow {
         let ndjson = app.ui.json;
@@ -109,6 +114,7 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
             project: &project,
             deployment: &deployment,
             process,
+            build_only,
             events: false,
             logs: LogAccess::Required,
             interval: LOG_INTERVAL,
@@ -122,10 +128,14 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     }
 
     let limit = usize::from(args.limit.unwrap_or(DEFAULT_BUILD_LINES));
-    let (lines, more, _) = follow::newest(limit, |per_page, cursor| {
-        let filter = follow::build_log_filter("desc", per_page, process);
-        client.deployment_logs(&project, &deployment, filter, cursor)
-    })?;
+    let (lines, more, _) = follow::newest(
+        limit,
+        |line| !build_only || follow::is_build_line(line),
+        |per_page, cursor| {
+            let filter = follow::deployment_log_filter("desc", per_page, process, build_only);
+            client.deployment_logs(&project, &deployment, filter, cursor)
+        },
+    )?;
     if more {
         note_older_lines(app, lines.len())?;
     }
@@ -169,9 +179,11 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     };
 
     let limit = usize::from(args.limit.unwrap_or(DEFAULT_RUNTIME_LINES));
-    let (lines, more, meta) = follow::newest(limit, |per_page, cursor| {
-        search(since.map(|since| since.to_string()), per_page, cursor)
-    })?;
+    let (lines, more, meta) = follow::newest(
+        limit,
+        |_| true,
+        |per_page, cursor| search(since.map(|since| since.to_string()), per_page, cursor),
+    )?;
     if more {
         note_older_lines(app, lines.len())?;
     }
@@ -214,8 +226,8 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
 }
 
 fn explain(error: CliError) -> CliError {
-    // The project was already found, so what is missing is the feature.
-    if error.exit == Exit::NotFound {
+    // With the project there, what is missing is the feature.
+    if error.exit == Exit::NotFound && !error.has_code(code::PROJECT_NOT_FOUND) {
         let mut disabled = CliError::new(
             Exit::NotFound,
             code::RUNTIME_LOGS_DISABLED,
