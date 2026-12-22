@@ -1,0 +1,23 @@
+---
+source: tests/cli/usage.rs
+expression: "sandbox.run(&[\"env\", \"set\", \"-h\"]).stdout"
+---
+Buat atau ganti variabel
+
+Pemakaian: sakala env set [OPSI] [PROJECT] <KEY=VALUE>
+
+Argumen:
+  <PROJECT>    Slug atau ID project; boleh dilewati bila SAKALA_PROJECT diisi
+  [KEY=VALUE]  Nama dan nilai; tulis KEY=- untuk membaca nilai dari stdin
+
+Opsi:
+      --secret     Simpan sebagai secret (bawaan untuk variabel baru)
+      --no-secret  Simpan sebagai nilai yang bisa dibaca lagi
+
+Opsi umum:
+      --json            Cetak data API apa adanya sebagai JSON
+      --profile <NAMA>  Profil tersimpan yang dipakai
+      --api-url <URL>   Alamat API Sakala
+  -h, --help            Tampilkan bantuan
+  -q, --quiet           Hanya cetak hasil, tanpa keterangan
+      --no-color        Jangan pakai warna
