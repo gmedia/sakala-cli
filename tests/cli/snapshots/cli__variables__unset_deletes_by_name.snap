@@ -6,4 +6,4 @@ exit: 0
 --- stdout
 --- stderr
 APP_NAME dihapus.
-Perubahan variabel baru sampai ke aplikasi setelah deploy ulang: `sakala redeploy 0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51`.
+Perubahan variabel baru sampai ke aplikasi setelah deploy berikutnya: `sakala redeploy 0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51`.

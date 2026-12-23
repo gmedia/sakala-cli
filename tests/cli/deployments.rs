@@ -4,8 +4,9 @@ use insta::assert_snapshot;
 use serde_json::{Value, json};
 
 use crate::support::fixtures::{
-    PROJECT, build_line, commit, cursor_page, deployment, deployment_id, deployment_path, event,
-    failed_deployment, live_deployment, page, project, project_path, running_deployment, with,
+    PROJECT, build_line, commit, crash_log, crash_reason, crashed_deployment, cursor_page,
+    deployment, deployment_id, deployment_path, event, failed_deployment, live_deployment, page,
+    project, project_path, running_deployment, with,
 };
 use crate::support::{Reply, Sandbox};
 
@@ -188,13 +189,24 @@ fn a_failed_deployment_exits_1_with_the_reason() {
             &project_path("/deployments"),
             [Reply::created(queued(13))],
         )
-        .get(&deployment_path(13, ""), [Reply::ok(failed_deployment(13))]);
+        .get(&deployment_path(13, ""), [Reply::ok(failed_deployment(13))])
+        .get(
+            &deployment_path(13, "/logs"),
+            [Reply::new(
+                200,
+                cursor_page(vec![build_line(1, "npm run build")], None),
+            )],
+        );
     let output = sandbox.run(&["deploy", PROJECT, "--quiet"]);
     assert_snapshot!(output.transcript());
 
     let output = sandbox.run(&["deploy", PROJECT, "--json"]);
     assert_eq!(output.exit, Some(1));
-    assert_eq!(output.json(), failed_deployment(13));
+    // The API's object, and nothing the app could have said: it never started.
+    assert_eq!(
+        output.json(),
+        with(failed_deployment(13), json!({ "app_output": [] }))
+    );
     assert_eq!(output.error_json()["error"]["code"], "DEPLOYMENT_FAILED");
 }
 
@@ -737,4 +749,81 @@ fn a_broken_log_endpoint_does_not_hide_the_result() {
     assert_eq!(output.exit, Some(0), "{}", output.transcript());
     assert!(output.stdout.contains("berhasil"));
     assert!(output.stderr.contains("Baris log terakhir"));
+}
+
+#[test]
+fn a_crash_at_startup_is_explained_in_every_form_of_output() {
+    let sandbox = sandbox();
+    let mut newest_first = crash_log();
+    newest_first.reverse();
+    let silent_worker = vec![with(
+        build_line(3, "The application wrote no output before it failed."),
+        json!({ "process": "queue", "stream": "system" }),
+    )];
+    let missing = json!({
+        "message": "Token ini tidak punya izin logs:read.",
+        "code": "TOKEN_SCOPE_MISSING",
+        "required_scopes": ["logs:read"]
+    });
+    sandbox
+        .on(
+            "POST",
+            &project_path("/deployments"),
+            [Reply::created(queued(13))],
+        )
+        .get(
+            &deployment_path(13, ""),
+            [Reply::ok(crashed_deployment(13))],
+        )
+        .get(
+            &deployment_path(13, "/events"),
+            [Reply::new(200, cursor_page(vec![], None))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [
+                Reply::new(200, cursor_page(crash_log(), None)),
+                Reply::new(200, cursor_page(newest_first, None)),
+                Reply::new(200, cursor_page(silent_worker, None)),
+                Reply::new(403, missing),
+            ],
+        );
+    assert_snapshot!(sandbox.run(&["deploy", PROJECT]).transcript());
+
+    let output = sandbox.run(&["deploy", PROJECT, "--json"]);
+    assert_eq!(output.exit, Some(1));
+    assert_eq!(
+        output.json(),
+        with(
+            crashed_deployment(13),
+            json!({ "app_output": [crash_reason()] })
+        )
+    );
+    // The agent's remarks about a worker are not the worker's output.
+    let output = sandbox.run(&["deploy", PROJECT, "--json"]);
+    assert_eq!(output.json()["app_output"], json!([]));
+    // Not readable is not the same as nothing said, and never hides the result.
+    let output = sandbox.run(&["deploy", PROJECT, "--json"]);
+    assert_eq!(output.exit, Some(1));
+    assert_eq!(
+        output.json(),
+        with(crashed_deployment(13), json!({ "app_output": null }))
+    );
+}
+
+#[test]
+fn deployments_points_to_the_log_when_the_newest_failed() {
+    let sandbox = sandbox();
+    let history = |items| Reply::new(200, page(items, 1, 1));
+    sandbox.get(
+        &project_path("/deployments"),
+        [
+            history(vec![crashed_deployment(13), deployment(12)]),
+            history(vec![live_deployment(14), crashed_deployment(13)]),
+        ],
+    );
+    let output = sandbox.run(&["deployments", PROJECT]);
+    let command = format!("`sakala logs {PROJECT} --build --deployment 13`");
+    assert!(output.stderr.contains(&command), "{}", output.stderr);
+    assert_eq!(sandbox.run(&["deployments", PROJECT]).stderr, "");
 }

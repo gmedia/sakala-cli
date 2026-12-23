@@ -246,14 +246,44 @@ impl DeploymentFollow<'_> {
 /// What the agent puts in front of every line a running container prints.
 const RUNTIME_PREFIX: &str = "[runtime] ";
 
+/// Whether the app itself printed the line, not the agent or the build.
+pub fn is_app_line(line: &Value) -> bool {
+    line["message"]
+        .as_str()
+        .is_some_and(|message| message.starts_with(RUNTIME_PREFIX))
+}
+
 /// Whether a line of a deployment's log is about building it. The API sorts
 /// that out itself when asked for `source=build`; an older one ignores the
 /// parameter and sends the output of the app and its jobs along.
 pub fn is_build_line(line: &Value) -> bool {
-    line["process"].is_null()
-        && !line["message"]
-            .as_str()
-            .is_some_and(|message| message.starts_with(RUNTIME_PREFIX))
+    line["process"].is_null() && !is_app_line(line)
+}
+
+/// The API's name for lines of scheduled and one-off runs, which only a
+/// deployment that started can have.
+const JOB_PROCESS: &str = "job";
+
+/// What the app of a failed deployment printed before its container was removed,
+/// oldest first; `source=build` leaves it out.
+///
+/// The agent sends at most the last 100 lines of a failed start, right before
+/// the deployment ends, so the newest page has them all. It is also the bound
+/// for a deployment that failed after its app had been running.
+pub fn failed_app_output(
+    client: &Client<'_>,
+    project: &str,
+    deployment: &str,
+    process: Option<&str>,
+) -> Result<Vec<Value>> {
+    let filter = deployment_log_filter("desc", LOG_LINES_PER_PAGE, process, false);
+    let newest = client.deployment_logs(project, deployment, filter, None)?;
+    Ok(newest
+        .items
+        .into_iter()
+        .rev()
+        .filter(|line| !is_build_line(line) && line["process"] != JOB_PROCESS)
+        .collect())
 }
 
 pub fn deployment_log_filter(

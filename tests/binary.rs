@@ -84,11 +84,9 @@ fn a_proxy_that_hangs_up_is_tried_again() {
     assert_eq!(output.status.code(), Some(1));
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "NETWORK");
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("proxy")
+    assert_eq!(
+        error["error"]["message"],
+        "Tidak bisa terhubung ke server lewat proxy: proxy tidak menjawab."
     );
     assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
 }

@@ -21,6 +21,12 @@ const WEB_PROCESS: &str = "web";
 const DEFAULT_RUNTIME_LINES: u16 = 100;
 const DEFAULT_BUILD_LINES: u16 = 1000;
 
+/// The command that shows why a deployment failed, also when its app crashed at
+/// startup and the server has the runtime log search turned off.
+pub fn failure_log_command(project: &str, sequence: i64) -> String {
+    format!("`sakala logs {project} --build --deployment {sequence}`")
+}
+
 /// `30m`, `1h`, `2d` before now, or an ISO 8601 time.
 fn parse_since(raw: &str, now: Timestamp) -> Result<Timestamp> {
     if let Ok(time) = raw.parse::<Timestamp>() {
@@ -85,15 +91,16 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     }
     let client = app.connect()?;
     let project = resolve(&client, &reference)?;
-    let deployment = match &args.deployment {
+    let (deployment, has_failed) = match &args.deployment {
         Some(deployment) => {
-            view::<Deployment>(&find_deployment(&client, &project, deployment)?)?.id
+            let deployment: Deployment = view(&find_deployment(&client, &project, deployment)?)?;
+            (deployment.id.clone(), deployment.has_failed())
         }
         None => {
             let detail: Project = view(&client.project(&project)?)?;
             detail
                 .latest_deployment
-                .map(|latest| latest.id)
+                .map(|latest| (latest.id.clone(), latest.has_failed()))
                 .ok_or_else(|| {
                     CliError::new(
                         Exit::NotFound,
@@ -110,7 +117,7 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
 
     if args.follow {
         let ndjson = app.ui.json;
-        DeploymentFollow {
+        let last = DeploymentFollow {
             project: &project,
             deployment: &deployment,
             process,
@@ -124,6 +131,18 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
             Progress::Reconnecting => note_reconnecting(&mut app.ui),
             _ => Ok(()),
         })?;
+        if build_only && view::<Deployment>(&last)?.has_failed() {
+            let output = follow::failed_app_output(&client, &project, &deployment, process)?;
+            if !output.is_empty() {
+                app.ui.note(
+                    Tone::Heading,
+                    "Output terakhir aplikasi sebelum deployment gagal:",
+                )?;
+            }
+            for line in &output {
+                print(app, line, true, ndjson)?;
+            }
+        }
         return Ok(());
     }
 
@@ -134,7 +153,7 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     } else {
         limit.min(LOG_LINES_PER_PAGE)
     };
-    let (lines, more, _) = follow::newest(
+    let (mut lines, mut more, _) = follow::newest(
         limit,
         per_page,
         |line| !build_only || follow::is_build_line(line),
@@ -143,6 +162,18 @@ pub fn build(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
             client.deployment_logs(&project, &deployment, filter, cursor)
         },
     )?;
+    if build_only && has_failed {
+        lines.extend(follow::failed_app_output(
+            &client,
+            &project,
+            &deployment,
+            process,
+        )?);
+        lines.sort_by_key(|line| line["sequence"].as_i64());
+        let surplus = lines.len().saturating_sub(limit);
+        lines.drain(..surplus);
+        more |= surplus > 0;
+    }
     if more {
         note_older_lines(app, lines.len())?;
     }
@@ -163,8 +194,10 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     let project = resolve(&client, &reference)?;
 
     let mut filter = Vec::new();
+    let mut build_log_command = format!("`sakala logs {reference} --build`");
     if let Some(deployment) = &args.deployment {
         let deployment: Deployment = view(&find_deployment(&client, &project, deployment)?)?;
+        build_log_command = failure_log_command(&reference, deployment.sequence);
         filter.push(("deployment_id", deployment.id));
     }
     if let Some(search) = &args.search {
@@ -182,7 +215,7 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
         query.extend(since.map(|since| ("since", since)));
         client
             .runtime_logs(&project, query, cursor)
-            .map_err(explain)
+            .map_err(|error| explain(error, &build_log_command))
     };
 
     let limit = usize::from(args.limit.unwrap_or(DEFAULT_RUNTIME_LINES));
@@ -233,7 +266,7 @@ pub fn runtime(app: &mut App<'_>, args: &LogsArgs) -> Result<()> {
     }
 }
 
-fn explain(error: CliError) -> CliError {
+fn explain(error: CliError, build_log_command: &str) -> CliError {
     // With the project there, what is missing is the feature.
     if error.exit == Exit::NotFound && !error.has_code(code::PROJECT_NOT_FOUND) {
         let mut disabled = CliError::new(
@@ -241,7 +274,10 @@ fn explain(error: CliError) -> CliError {
             code::RUNTIME_LOGS_DISABLED,
             "Pencarian log aplikasi belum dinyalakan di server ini.",
         )
-        .hint("Log build tetap bisa dibaca dengan --build.");
+        .hint(format!(
+            "Log build tetap bisa dibaca dengan {build_log_command}. Bila deployment-nya gagal, \
+             output terakhir aplikasi ikut tampil di sana."
+        ));
         disabled.http_status = error.http_status;
         return disabled;
     }

@@ -2,9 +2,10 @@
 
 use uuid::Uuid;
 
+use super::logs::failure_log_command;
 use crate::api::Client;
 use crate::api::endpoints::project_not_found;
-use crate::api::models::{Project, Uptime, view};
+use crate::api::models::{LatestDeployment, Project, Uptime, view};
 use crate::app::App;
 use crate::cli::ProjectArgs;
 use crate::error::{CliError, Exit, Result};
@@ -149,6 +150,19 @@ pub fn status(app: &mut App<'_>, args: &ProjectArgs) -> Result<()> {
         Err(_) => fields.push(("Uptime", "sedang tidak bisa dibaca".to_owned())),
     }
     app.ui.fields(&fields)?;
+    if let Some(latest) = project
+        .latest_deployment
+        .filter(LatestDeployment::has_failed)
+    {
+        app.ui.note(
+            Tone::Warning,
+            &format!(
+                "Sebab deployment #{} gagal ada di log-nya: {}.",
+                latest.sequence,
+                failure_log_command(&reference, latest.sequence)
+            ),
+        )?;
+    }
     if project.redeploy_required {
         app.ui.note(
             Tone::Warning,

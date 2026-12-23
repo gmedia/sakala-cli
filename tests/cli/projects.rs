@@ -2,7 +2,8 @@ use insta::assert_snapshot;
 use serde_json::json;
 
 use crate::support::fixtures::{
-    PROJECT, current_token, listed_project, page, project, project_path, with,
+    PROJECT, current_token, listed_project, page, project, project_path,
+    project_without_a_live_deployment, with,
 };
 use crate::support::{Reply, Sandbox};
 
@@ -235,4 +236,15 @@ fn status_survives_an_uptime_failure() {
     let output = sandbox.run(&["status", PROJECT]);
     assert_eq!(output.exit, Some(0));
     assert!(output.stdout.contains("sedang tidak bisa dibaca"));
+}
+
+#[test]
+fn status_after_a_failed_deployment_says_where_to_look() {
+    let sandbox = Sandbox::new();
+    let failed = project_without_a_live_deployment(1);
+    sandbox.get(&project_path(""), [Reply::ok(failed)]).get(
+        &project_path("/uptime"),
+        [Reply::error(404, "Data tidak ditemukan.")],
+    );
+    assert_snapshot!(sandbox.run(&["status", PROJECT]).transcript());
 }

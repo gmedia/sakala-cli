@@ -3,13 +3,16 @@
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::logs::failure_log_command;
 use super::projects::{parse_uuid, resolve, short_commit};
 use crate::api::Client;
 use crate::api::models::{Deployment, DeploymentEvent, LogLine, Project, view};
 use crate::app::{App, env};
 use crate::cli::{DeployArgs, DeploymentsArgs, RedeployArgs, RollbackArgs};
 use crate::error::{CliError, Exit, Result, code};
-use crate::follow::{DEPLOY_INTERVAL, DeploymentFollow, LogAccess, PATIENCE_MINUTES, Progress};
+use crate::follow::{
+    self, DEPLOY_INTERVAL, DeploymentFollow, LogAccess, PATIENCE_MINUTES, Progress,
+};
 use crate::labels::{self, EventText};
 use crate::output::{Tone, Ui};
 use crate::text;
@@ -17,6 +20,10 @@ use crate::text;
 /// Keep a row of `deployments` within 100 columns.
 const MESSAGE_WIDTH: usize = 30;
 const TRIGGER_WIDTH: usize = 24;
+
+/// The one field `--json` adds to the API's deployment, when it failed: the last
+/// log lines of its app, or null when they could not be read.
+const APP_OUTPUT: &str = "app_output";
 
 /// One key per command run: a retry sends the same key, a new command a new one.
 fn new_idempotency_key() -> String {
@@ -123,7 +130,20 @@ pub fn list(app: &mut App<'_>, args: &DeploymentsArgs) -> Result<()> {
     app.ui.table(
         &["NOMOR", "STATUS", "COMMIT", "PESAN", "PEMICU", "DIBUAT"],
         &rows,
-    )
+    )?;
+    // An older failure was already dealt with.
+    let newest: Deployment = view(&found[0])?;
+    if newest.has_failed() {
+        app.ui.note(
+            Tone::Warning,
+            &format!(
+                "Sebab deployment #{} gagal ada di log-nya: {}.",
+                newest.sequence,
+                failure_log_command(&reference, newest.sequence)
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 fn describe_trigger(deployment: &Deployment) -> String {
@@ -346,7 +366,7 @@ fn finish(
         }
     })
     .map_err(|error| interrupted(error, &deployment))?;
-    report_result(app, project, &last)
+    report_result(app, client, project, &last)
 }
 
 /// The deployment goes on without us. A script needs to know that it exists, or
@@ -380,10 +400,28 @@ pub fn note_reconnecting(ui: &mut Ui<'_>) -> Result<()> {
     )
 }
 
-fn report_result(app: &mut App<'_>, project: &Project, last: &Value) -> Result<()> {
+fn report_result(
+    app: &mut App<'_>,
+    client: &Client<'_>,
+    project: &Project,
+    last: &Value,
+) -> Result<()> {
     let deployment: Deployment = view(last)?;
     if app.ui.json {
-        app.ui.json(last)?;
+        let mut printed = last.clone();
+        if deployment.has_failed() {
+            // Whatever goes wrong here must not hide the result.
+            printed[APP_OUTPUT] =
+                follow::failed_app_output(client, &project.id, &deployment.id, None).map_or(
+                    Value::Null,
+                    |mut lines| {
+                        // About a worker, the agent's own remarks come along.
+                        lines.retain(follow::is_app_line);
+                        lines.into()
+                    },
+                );
+        }
+        app.ui.json(&printed)?;
     }
     let number = deployment.sequence;
     match deployment.status.as_str() {
@@ -400,7 +438,13 @@ fn report_result(app: &mut App<'_>, project: &Project, last: &Value) -> Result<(
             code::DEPLOYMENT_CANCELLED,
             format!("Deployment #{number} dibatalkan."),
         )),
-        _ => Err(failure_of(&deployment)),
+        _ => {
+            let project = project.slug.as_deref().unwrap_or(&project.id);
+            Err(failure_of(&deployment).hint(format!(
+                "Baca log-nya dengan {} (butuh token dengan izin logs:read).",
+                failure_log_command(project, number)
+            )))
+        }
     }
 }
 

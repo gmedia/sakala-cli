@@ -1,0 +1,16 @@
+---
+source: tests/cli/deployments.rs
+expression: "sandbox.run(&[\"deploy\", PROJECT]).transcript()"
+---
+exit: 1
+--- stdout
+  | npm run build
+  | [docker-run] 9df2c95e14a3
+  | Last application output before the failed start was removed:
+  | [runtime] Error: DATABASE_URL belum diisi
+--- stderr
+Deployment #13 dibuat. Ctrl+C berhenti mengikuti; deployment tetap berjalan.
+Gagal: Deployment #13: Aplikasi berhenti sendiri sesaat setelah dijalankan.
+container exited with code 1
+Buka log deployment untuk melihat pesan terakhir sebelum aplikasi berhenti.
+Baca log-nya dengan `sakala logs toko-kopi --build --deployment 13` (butuh token dengan izin logs:read).

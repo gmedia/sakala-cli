@@ -1,0 +1,12 @@
+---
+source: tests/cli/logs.rs
+expression: "sandbox.run(&[\"logs\", PROJECT, \"--build\"]).transcript()"
+---
+exit: 0
+--- stdout
+2026-12-22 10:00:31  npm run build
+2026-12-22 10:00:31  [docker-run] 9df2c95e14a3
+2026-12-22 10:00:31  Last application output before the failed start was removed:
+2026-12-22 10:00:31  [runtime] Error: DATABASE_URL belum diisi
+2026-12-22 10:00:31  Deployment failed.
+--- stderr

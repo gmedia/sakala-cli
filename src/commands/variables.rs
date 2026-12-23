@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::projects::resolve;
 use crate::api::Client;
-use crate::api::models::{Variable, view};
+use crate::api::models::{Project, Variable, view};
 use crate::app::App;
 use crate::cli::{EnvKeyArgs, EnvSetArgs, ProjectArgs};
 use crate::error::{CliError, Exit, Result, code};
@@ -159,10 +159,7 @@ pub fn set(app: &mut App<'_>, args: &EnvSetArgs) -> Result<()> {
     };
     app.ui
         .line(Tone::Good, &format!("{key} {action} ({kind})."))?;
-    if variable.redeploy_required {
-        note_redeploy(app, &reference)?;
-    }
-    Ok(())
+    note_next_deploy(app, &client, &id, &reference, variable.redeploy_required)
 }
 
 fn read_value(app: &mut App<'_>, key: &str) -> Result<String> {
@@ -182,17 +179,41 @@ pub fn unset(app: &mut App<'_>, args: &EnvKeyArgs) -> Result<()> {
     let variable: Variable = view(&find_required(&client, &id, &key)?)?;
     client.delete_variable(&id, variable.id)?;
     app.ui.note(Tone::Good, &format!("{key} dihapus."))?;
-    note_redeploy(app, &reference)
+    note_next_deploy(app, &client, &id, &reference, true)
 }
 
-/// `redeploy_required` says that something was written since the running
-/// deployment, not that this value differs from what it runs with.
-fn note_redeploy(app: &mut App<'_>, reference: &str) -> Result<()> {
+/// Says how the change gets to the app. Only a project with something live can be
+/// redeployed, and only for one does the API set `redeploy_required`: it says
+/// that something was written since the running deployment, not that this value
+/// differs from what it runs with.
+///
+/// The variable is already saved, so a project that cannot be read is no error;
+/// `deploy` works with and without a live deployment.
+fn note_next_deploy(
+    app: &mut App<'_>,
+    client: &Client<'_>,
+    project: &str,
+    reference: &str,
+    redeploy_required: bool,
+) -> Result<()> {
+    if app.ui.json || app.ui.quiet {
+        return Ok(());
+    }
+    let has_live_deployment = client
+        .project(project)
+        .and_then(|project| view::<Project>(&project))
+        .map(|project| project.active_deployment_id.is_some());
+    let command = match has_live_deployment {
+        Ok(true) if redeploy_required => "redeploy",
+        Ok(false) => "deploy",
+        Err(_) if redeploy_required => "deploy",
+        _ => return Ok(()),
+    };
     app.ui.note(
         Tone::Warning,
         &format!(
-            "Perubahan variabel baru sampai ke aplikasi setelah deploy ulang: \
-             `sakala redeploy {reference}`."
+            "Perubahan variabel baru sampai ke aplikasi setelah deploy berikutnya: \
+             `sakala {command} {reference}`."
         ),
     )
 }
