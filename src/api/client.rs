@@ -467,7 +467,13 @@ fn proxy_cause(reason: &str) -> String {
 /// server's certificate.
 fn tls_cause(text: &str) -> String {
     let Some(problem) = text.strip_prefix("invalid peer certificate: ") else {
-        return format!("server tidak menjawab sebagai HTTPS yang dikenal ({text})");
+        return if text.contains("No CA certificates were loaded") {
+            "komputer ini tidak punya sertifikat CA; pasang paket ca-certificates".to_owned()
+        } else if text.starts_with("received ") {
+            format!("server tidak menjawab sebagai HTTPS yang dikenal ({text})")
+        } else {
+            format!("TLS tidak bisa dimulai ({text})")
+        };
     };
     let cause = if problem == "UnknownIssuer" {
         "penerbit sertifikat server tidak dikenal komputer ini"
@@ -692,6 +698,12 @@ mod tests {
                 tls("received corrupt message of type InvalidContentType"),
                 "Koneksi aman ke server gagal: server tidak menjawab sebagai HTTPS yang dikenal \
                  (received corrupt message of type InvalidContentType).",
+                false,
+            ),
+            (
+                tls("unexpected error: No CA certificates were loaded from the system"),
+                "Koneksi aman ke server gagal: komputer ini tidak punya sertifikat CA; pasang \
+                 paket ca-certificates.",
                 false,
             ),
             (
