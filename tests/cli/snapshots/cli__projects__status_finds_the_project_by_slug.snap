@@ -11,5 +11,5 @@ Repository  rina/toko-kopi (main)
 Deployment  #12 berhasil (aktif), commit 000000c Tambah menu kopi susu
 Uptime      menjawab; total 2 menit tidak menjawab dalam 7 hari
 --- stderr
-Ada perubahan yang berlaku setelah deploy ulang: `sakala redeploy toko-kopi`.
+Ada perubahan yang berlaku setelah deploy berikutnya: `sakala redeploy toko-kopi`.
 Auto-deploy sedang dijeda karena rollback. Nyalakan lagi di Console.

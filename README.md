@@ -49,11 +49,21 @@ Project disebut dengan slug atau ID-nya; keduanya ada di `sakala projects`. Isi 
 | `deployments` | Riwayat deployment |
 | `rollback [PROJECT] [NOMOR] [--yes]` | Kembali ke deployment sebelumnya, atau ke nomor tertentu |
 | `logs [--since 1h] [--search TEKS] [--follow]` | Log aplikasi |
-| `logs --build [--deployment NOMOR] [--follow]` | Log build dan perintah rilis, tanpa output aplikasi |
+| `logs --build [--deployment NOMOR] [--follow]` | Log build dan perintah rilis; bila deployment gagal, juga output terakhir aplikasi |
 | `env list`, `env get`, `env set KEY=VALUE`, `env unset KEY` | Variabel project |
 | `completion bash` (atau `zsh`, `fish`, `powershell`, `elvish`) | Skrip completion |
 
 `sakala <perintah> --help` menjelaskan semua pilihannya.
+
+### Kalau deployment gagal
+
+`deploy` menyebut sebabnya dan perintah untuk membaca log-nya. Perintah yang sama ada di `status` dan `deployments`:
+
+```bash
+sakala logs toko-kopi --build --deployment 13
+```
+
+Kalau aplikasinya berhenti saat baru dinyalakan, output terakhirnya ikut tampil di log itu, dengan awalan `[runtime]`. Ini juga berlaku di server yang tidak menyalakan pencarian log aplikasi, tempat `sakala logs` tanpa `--build` tidak bisa dipakai.
 
 ### Variabel
 
@@ -64,6 +74,8 @@ sakala env set toko-kopi DATABASE_PASSWORD=-
 sakala env set toko-kopi TLS_KEY=- < kunci.pem
 sakala redeploy toko-kopi     # perubahan variabel berlaku setelah deploy ulang
 ```
+
+Kalau belum ada deployment yang berhasil, pakai `sakala deploy`: `redeploy` hanya mengulang versi yang sedang berjalan.
 
 Server membuang spasi dan baris baru di ujung nilai.
 
@@ -77,7 +89,11 @@ Simpan token sebagai secret CI, lalu berikan lewat `SAKALA_TOKEN`. Token itu dip
     SAKALA_TOKEN: ${{ secrets.SAKALA_TOKEN }}
 ```
 
-Dengan `--json`, stdout berisi data API apa adanya, sesuai [kontrak Token API](https://github.com/gmedia/sakala-api/blob/main/docs/TOKEN_API.md). `deploy --json` mencetak deployment setelah selesai, dan `logs --follow --json` mencetak satu object per baris (NDJSON). Error ditulis ke stderr sebagai `{"error":{"code","message","http_status"}}`, kadang dengan `details`.
+Dengan `--json`, stdout berisi data API apa adanya, sesuai [kontrak Token API](https://github.com/gmedia/sakala-api/blob/main/docs/TOKEN_API.md). `deploy --json` mencetak deployment setelah selesai, dan `logs --follow --json` mencetak satu object per baris (NDJSON).
+
+Satu field ditambahkan oleh CLI: bila deployment gagal, `deploy`, `redeploy`, dan `rollback` dengan `--json` menyertakan `app_output`. Isinya baris log terakhir dari aplikasi, berurutan dari yang terlama, dengan bentuk yang sama seperti `logs --build --json`. Array kosong berarti aplikasinya tidak mencetak apa pun atau belum sempat dinyalakan; `null` berarti log-nya tidak bisa dibaca, misalnya karena token tidak punya scope `logs:read`. Dengan `logs --build --follow --json`, baris aplikasi dicetak paling akhir; urutan aslinya ada di `sequence`.
+
+Error ditulis ke stderr sebagai `{"error":{"code","message","http_status"}}`, kadang dengan `details`.
 
 Kalau server tidak menjawab atau proxy terputus di tengah deployment, CLI menunggunya sampai 5 menit. Setelah itu ia berhenti dengan `code` `FOLLOW_INTERRUPTED`, dan `details` menyebut `deployment_id` serta `deployment_sequence`. Deployment-nya tetap berjalan, jadi periksa dulu sebelum men-deploy lagi.
 

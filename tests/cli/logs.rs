@@ -4,8 +4,9 @@ use insta::assert_snapshot;
 use serde_json::{Value, json};
 
 use crate::support::fixtures::{
-    PROJECT, build_line, cursor_page, deployment, deployment_id, deployment_path, live_deployment,
-    page, project, project_path, running_deployment, runtime_line, runtime_page, with,
+    PROJECT, build_line, crash_log, crash_reason, crashed_deployment, cursor_page, deployment,
+    deployment_id, deployment_path, live_deployment, page, project, project_path,
+    project_without_a_live_deployment, running_deployment, runtime_line, runtime_page, with,
 };
 use crate::support::{Reply, Sandbox};
 
@@ -386,4 +387,130 @@ fn following_never_reaches_past_since_and_outlasts_an_outage() {
     for seen in &sandbox.seen()[1..] {
         assert_eq!(seen.query["since"], "2026-12-22T03:09:55Z");
     }
+}
+
+/// What the API answers to `source=build` (first) and without it (second),
+/// newest first.
+fn crash_pages() -> [Reply; 2] {
+    let newest_first = |lines: Vec<Value>| {
+        let lines = lines.into_iter().rev().collect();
+        Reply::new(200, cursor_page(lines, None))
+    };
+    let mut build = crash_log();
+    build.retain(|line| *line != crash_reason());
+    [newest_first(build), newest_first(crash_log())]
+}
+
+/// With the runtime log search off, this is the only place that has it.
+#[test]
+fn the_build_log_of_a_crashed_start_includes_what_the_app_said() {
+    let sandbox = Sandbox::new();
+    let logs = deployment_path(1, "/logs");
+    sandbox
+        .get(
+            &project_path(""),
+            [Reply::ok(project_without_a_live_deployment(1))],
+        )
+        .get(
+            &logs,
+            [crash_pages(), crash_pages(), crash_pages()].concat(),
+        );
+    assert_snapshot!(sandbox.run(&["logs", PROJECT, "--build"]).transcript());
+    let sources: Vec<_> = sandbox
+        .seen_on("GET", &logs)
+        .iter()
+        .map(|seen| seen.query.get("source").cloned())
+        .collect();
+    assert_eq!(sources, [Some("build".to_owned()), None]);
+
+    let output = sandbox.run(&["logs", PROJECT, "--build", "--json"]);
+    assert_eq!(output.json(), Value::from(crash_log()));
+    // A limit counts every line that is shown.
+    let output = sandbox.run(&["logs", PROJECT, "--build", "--json", "-n", "2"]);
+    assert_eq!(output.json(), Value::from(crash_log().split_off(3)));
+}
+
+#[test]
+fn a_crash_is_explained_by_an_older_api_and_for_a_worker_too() {
+    let sandbox = Sandbox::new();
+    let worker = |line| with(line, json!({ "process": "queue" }));
+    let job = with(build_line(6, "laporan"), json!({ "process": "job" }));
+    let mut lines = vec![
+        build_line(1, "npm run build"),
+        worker(build_line(
+            2,
+            "Last application output before the failed start was removed:",
+        )),
+        worker(build_line(3, "[runtime] redis: connection refused")),
+        build_line(4, "Deployment failed."),
+    ];
+    let expected = Value::from(lines.clone());
+    lines.push(job);
+    lines.reverse();
+    sandbox
+        .get(
+            &project_path("/deployments"),
+            [Reply::new(200, page(vec![crashed_deployment(13)], 1, 1))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [Reply::new(200, cursor_page(lines, None))],
+        );
+    let output = sandbox.run(&["logs", PROJECT, "--build", "--deployment", "13", "--json"]);
+    assert_eq!(output.json(), expected);
+}
+
+#[test]
+fn following_a_build_that_crashes_ends_with_what_the_app_said() {
+    let sandbox = Sandbox::new();
+    let mut build = crash_log();
+    build.retain(|line| *line != crash_reason());
+    let mut all = crash_log();
+    all.reverse();
+    let script = [
+        Reply::new(200, cursor_page(build, None)),
+        Reply::new(200, cursor_page(all, None)),
+    ];
+    sandbox
+        .get(
+            &project_path("/deployments"),
+            [Reply::new(200, page(vec![crashed_deployment(13)], 1, 1))],
+        )
+        .get(
+            &deployment_path(13, ""),
+            [Reply::ok(crashed_deployment(13))],
+        )
+        .get(
+            &deployment_path(13, "/logs"),
+            [script.clone(), script].concat(),
+        );
+    let args = ["logs", PROJECT, "--build", "--deployment", "13", "-f"];
+    let output = sandbox.run(&args);
+    assert_eq!(output.exit, Some(0), "{}", output.transcript());
+    assert_eq!(output.stdout.matches("DATABASE_URL").count(), 1);
+    assert!(output.stderr.contains("Output terakhir aplikasi"));
+    let output = sandbox.run(&[&args[..], &["--json"]].concat());
+    let lines = messages(&output.stdout);
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[4], crash_reason()["message"].to_string());
+}
+
+/// Without the search, the way to the reason of a crash has to be a command
+/// that works.
+#[test]
+fn runtime_logs_turned_off_point_to_the_log_of_the_same_deployment() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .get(&project_path(""), [Reply::ok(project())])
+        .get(
+            &project_path("/deployments"),
+            [Reply::new(200, page(vec![crashed_deployment(13)], 1, 1))],
+        )
+        .get(&runtime(), [Reply::error(404, "Data tidak ditemukan.")]);
+    let output = sandbox.run(&["logs", PROJECT, "--deployment", "13"]);
+    let command = format!("`sakala logs {PROJECT} --build --deployment 13`");
+    assert!(output.stderr.contains(&command), "{}", output.stderr);
+    let output = sandbox.run(&["logs", PROJECT]);
+    let command = format!("`sakala logs {PROJECT} --build`");
+    assert!(output.stderr.contains(&command), "{}", output.stderr);
 }

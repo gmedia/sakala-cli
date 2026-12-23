@@ -83,6 +83,12 @@ pub struct LatestDeployment {
     pub commit_message: Option<String>,
 }
 
+impl LatestDeployment {
+    pub fn has_failed(&self) -> bool {
+        self.status == Deployment::FAILED
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -125,6 +131,10 @@ impl Deployment {
     pub const SUCCEEDED: &'static str = "succeeded";
     pub const FAILED: &'static str = "failed";
     pub const CANCELLED: &'static str = "cancelled";
+
+    pub fn has_failed(&self) -> bool {
+        self.status == Self::FAILED
+    }
 
     /// Also true for a final status this version does not know, which the API
     /// marks with a finish time.

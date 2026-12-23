@@ -1,0 +1,14 @@
+---
+source: tests/cli/projects.rs
+expression: "sandbox.run(&[\"status\", PROJECT]).transcript()"
+---
+exit: 0
+--- stdout
+Project     Toko Kopi
+Status      gagal
+Alamat      https://toko-kopi.sakala.example
+Repository  rina/toko-kopi (main)
+Deployment  #1 gagal, commit 0000001 Tambah menu kopi susu
+--- stderr
+Sebab deployment #1 gagal ada di log-nya: `sakala logs 0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51 --build --deployment 1`.
+Ada perubahan yang berlaku setelah deploy berikutnya: `sakala deploy 0193a9c2-5d1e-7a40-9c11-2f6a8b3e4d51`.

@@ -187,7 +187,7 @@ pub struct LogsArgs {
     #[command(flatten)]
     pub project: ProjectArgs,
 
-    /// Tampilkan log build, bukan log aplikasi
+    /// Tampilkan log build; bila deployment gagal, juga output terakhir aplikasi
     #[arg(long)]
     pub build: bool,
 

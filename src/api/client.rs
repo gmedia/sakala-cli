@@ -390,6 +390,95 @@ fn is_failed_lookup(error: &std::io::Error) -> bool {
     }
 }
 
+/// The cause in Indonesian. What `ureq` and the operating system say is English;
+/// something unforeseen is shown as it came, because it may be the only clue.
+fn connection_cause(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+
+    match error.kind() {
+        ErrorKind::ConnectionRefused => "koneksi ditolak".to_owned(),
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::NotConnected
+        | ErrorKind::UnexpectedEof => "koneksi terputus".to_owned(),
+        ErrorKind::TimedOut => "tidak ada jawaban tepat waktu".to_owned(),
+        ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown
+        | ErrorKind::AddrNotAvailable => "jaringannya tidak terjangkau".to_owned(),
+        // Only the system's own refusal; a SOCKS proxy refuses with this too.
+        ErrorKind::PermissionDenied if error.raw_os_error().is_some() => {
+            "koneksi tidak diizinkan di komputer ini, misalnya oleh firewall".to_owned()
+        }
+        _ => {
+            let text = error.to_string();
+            socks_cause(&text).map_or(text, str::to_owned)
+        }
+    }
+}
+
+/// What a SOCKS proxy answered; `ureq` only gives these texts.
+fn socks_cause(text: &str) -> Option<&'static str> {
+    Some(match text {
+        "password authentication failed"
+        | "no acceptable auth methods"
+        | "unknown auth method"
+        | "invalid username"
+        | "invalid password" => "proxy menolak username atau password-nya",
+        "connection not allowed by ruleset" => "proxy tidak mengizinkan alamat ini",
+        "general SOCKS server failure"
+        | "request rejected or failed"
+        | "network unreachable"
+        | "host unreachable"
+        | "connection refused"
+        | "TTL expired" => "proxy tidak bisa mencapai server",
+        "invalid response version"
+        | "invalid response code"
+        | "invalid reserved byte"
+        | "unsupported address type" => "jawaban proxy tidak dikenal",
+        _ => return None,
+    })
+}
+
+/// `reason` is one of the two texts `ureq` has for a CONNECT proxy.
+fn proxy_cause(reason: &str) -> String {
+    let status = reason
+        .strip_prefix("proxy server responded ")
+        .and_then(|status| status.split('/').next());
+    match status {
+        Some("407") => "proxy meminta username dan password (HTTP 407)".to_owned(),
+        Some(status) => format!("proxy menjawab HTTP {status}"),
+        None if reason == "proxy server did not respond" => "proxy tidak menjawab".to_owned(),
+        None => reason.to_owned(),
+    }
+}
+
+/// Why TLS failed. `rustls` puts one prefix before everything about the
+/// server's certificate.
+fn tls_cause(text: &str) -> String {
+    let Some(problem) = text.strip_prefix("invalid peer certificate: ") else {
+        return text.to_owned();
+    };
+    let cause = if problem == "UnknownIssuer" {
+        "penerbit sertifikat server tidak dikenal komputer ini"
+    } else if problem == "Expired" || problem.starts_with("certificate expired") {
+        "sertifikat server sudah kedaluwarsa"
+    } else if problem == "NotValidYet" || problem.starts_with("certificate not valid yet") {
+        "sertifikat server belum berlaku; periksa jam komputer ini"
+    } else if problem == "NotValidForName" || problem.starts_with("certificate not valid for name")
+    {
+        "sertifikat server dibuat untuk alamat lain"
+    } else {
+        return format!("sertifikat server tidak diterima ({problem})");
+    };
+    cause.to_owned()
+}
+
+fn insecure(text: &str) -> String {
+    format!("Koneksi aman ke server gagal: {}.", tls_cause(text))
+}
+
 fn describe(error: &ureq::Error) -> TransportError {
     use ureq::Error;
 
@@ -402,17 +491,38 @@ fn describe(error: &ureq::Error) -> TransportError {
         // Also when the proxy answers with an error: it says that for a server
         // it cannot reach.
         Error::ConnectProxyFailed(reason) => (
-            format!("Tidak bisa terhubung ke server lewat proxy: {reason}"),
+            format!(
+                "Tidak bisa terhubung ke server lewat proxy: {}.",
+                proxy_cause(reason)
+            ),
             true,
         ),
         Error::ConnectionFailed => ("Tidak bisa terhubung ke server.".to_owned(), true),
+        // Before TLS: a proxy that speaks another protocol is invalid data too.
+        Error::Io(error) if socks_cause(&error.to_string()).is_some() => (
+            format!(
+                "Tidak bisa terhubung ke server lewat proxy: {}.",
+                connection_cause(error)
+            ),
+            error.kind() == std::io::ErrorKind::Other,
+        ),
         // rustls reports a certificate it does not trust as invalid data.
         Error::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            (format!("Koneksi aman ke server gagal: {error}"), false)
+            (insecure(&error.to_string()), false)
         }
-        Error::Io(error) => (format!("Tidak bisa terhubung ke server: {error}"), true),
-        Error::Rustls(error) => (format!("Koneksi aman ke server gagal: {error}"), false),
-        Error::Tls(error) => (format!("Koneksi aman ke server gagal: {error}"), false),
+        Error::Io(error) => (
+            format!(
+                "Tidak bisa terhubung ke server: {}.",
+                connection_cause(error)
+            ),
+            true,
+        ),
+        Error::Rustls(error) => (insecure(&error.to_string()), false),
+        Error::Tls(error) => (insecure(error), false),
+        Error::Protocol(_) | Error::LargeResponseHeader(..) => (
+            "Jawaban server bukan HTTP yang bisa dibaca. Periksa alamat API.".to_owned(),
+            false,
+        ),
         Error::BodyExceedsLimit(_) => ("Jawaban server terlalu besar.".to_owned(), false),
         other => (format!("Request ke server gagal: {other}"), false),
     };
@@ -495,5 +605,89 @@ fn fallback_message(status: u16) -> String {
         404 => "Tidak ditemukan.".to_owned(),
         500..=599 => format!("Server sedang bermasalah (HTTP {status})."),
         _ => format!("Server menjawab HTTP {status}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error as IoError, ErrorKind};
+
+    use super::*;
+
+    #[test]
+    fn network_causes_are_in_indonesian() {
+        let io = |kind, text: &str| ureq::Error::Io(IoError::new(kind, text));
+        let tls = |text: &str| io(ErrorKind::InvalidData, text);
+        for (error, expected, transient) in [
+            (
+                io(ErrorKind::UnexpectedEof, "Peer disconnected"),
+                "Tidak bisa terhubung ke server: koneksi terputus.",
+                true,
+            ),
+            (
+                io(ErrorKind::ConnectionReset, "Connection reset by peer"),
+                "Tidak bisa terhubung ke server: koneksi terputus.",
+                true,
+            ),
+            (
+                io(ErrorKind::NetworkUnreachable, "Network is unreachable"),
+                "Tidak bisa terhubung ke server: jaringannya tidak terjangkau.",
+                true,
+            ),
+            (
+                io(ErrorKind::Other, "sesuatu yang baru"),
+                "Tidak bisa terhubung ke server: sesuatu yang baru.",
+                true,
+            ),
+            (
+                io(ErrorKind::Other, "host unreachable"),
+                "Tidak bisa terhubung ke server lewat proxy: proxy tidak bisa mencapai server.",
+                true,
+            ),
+            (
+                io(
+                    ErrorKind::PermissionDenied,
+                    "password authentication failed",
+                ),
+                "Tidak bisa terhubung ke server lewat proxy: proxy menolak username atau \
+                 password-nya.",
+                false,
+            ),
+            (
+                tls("invalid response version"),
+                "Tidak bisa terhubung ke server lewat proxy: jawaban proxy tidak dikenal.",
+                false,
+            ),
+            (
+                ureq::Error::ConnectProxyFailed("proxy server did not respond".to_owned()),
+                "Tidak bisa terhubung ke server lewat proxy: proxy tidak menjawab.",
+                true,
+            ),
+            (
+                ureq::Error::ConnectProxyFailed("proxy server responded 502/502".to_owned()),
+                "Tidak bisa terhubung ke server lewat proxy: proxy menjawab HTTP 502.",
+                true,
+            ),
+            (
+                tls("invalid peer certificate: UnknownIssuer"),
+                "Koneksi aman ke server gagal: penerbit sertifikat server tidak dikenal \
+                 komputer ini.",
+                false,
+            ),
+            (
+                tls("invalid peer certificate: certificate expired: verification time 2 (UNIX)"),
+                "Koneksi aman ke server gagal: sertifikat server sudah kedaluwarsa.",
+                false,
+            ),
+            (
+                tls("invalid peer certificate: BadSignature"),
+                "Koneksi aman ke server gagal: sertifikat server tidak diterima (BadSignature).",
+                false,
+            ),
+        ] {
+            let described = describe(&error);
+            assert_eq!(described.message, expected);
+            assert_eq!(described.transient, transient, "{expected}");
+        }
     }
 }

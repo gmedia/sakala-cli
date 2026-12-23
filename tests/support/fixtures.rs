@@ -228,6 +228,69 @@ pub fn failed_deployment(sequence: i64) -> Value {
     )
 }
 
+/// The app stopped right after its container started.
+pub fn crashed_deployment(sequence: i64) -> Value {
+    with(
+        failed_deployment(sequence),
+        json!({
+            "failure_code": "runtime_app_crashed",
+            "failure_summary": "Aplikasi berhenti sendiri sesaat setelah dijalankan.",
+            "failure": {
+                "code": "runtime_app_crashed",
+                "category": "start",
+                "summary": "Aplikasi berhenti sendiri sesaat setelah dijalankan.",
+                "recovery_hint": "Buka log deployment untuk melihat pesan terakhir sebelum \
+                                  aplikasi berhenti.",
+                "user_fixable": true,
+                "detail": "container exited with code 1",
+                "stage": "health_checking"
+            }
+        }),
+    )
+}
+
+/// The project after its first deployment, `sequence`, failed: nothing is live.
+pub fn project_without_a_live_deployment(sequence: i64) -> Value {
+    with(
+        project(),
+        json!({
+            "runtime_status": "failed",
+            "active_deployment_id": null,
+            "last_deployed_at": null,
+            "latest_deployment": with(latest_deployment(sequence), json!({ "status": "failed" }))
+        }),
+    )
+}
+
+/// The log of a deployment whose app crashed at startup, oldest first, as the
+/// agent reports it.
+pub fn crash_log() -> Vec<Value> {
+    vec![
+        build_line(1, "npm run build"),
+        build_line(2, "[docker-run] 9df2c95e14a3"),
+        with(
+            build_line(
+                3,
+                "Last application output before the failed start was removed:",
+            ),
+            json!({ "stream": "system" }),
+        ),
+        with(
+            build_line(4, "[runtime] Error: DATABASE_URL belum diisi"),
+            json!({ "stream": "stderr" }),
+        ),
+        with(
+            build_line(5, "Deployment failed."),
+            json!({ "stream": "system" }),
+        ),
+    ]
+}
+
+/// The lines of [`crash_log`] that `source=build` leaves out.
+pub fn crash_reason() -> Value {
+    crash_log().remove(3)
+}
+
 /// A numbered page, as Laravel paginates.
 pub fn page(items: Vec<Value>, current: u64, last: u64) -> Value {
     json!({

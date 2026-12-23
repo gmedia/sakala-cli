@@ -2,7 +2,9 @@ use insta::assert_snapshot;
 use serde_json::{Value, json};
 
 use crate::support::contract::Contract;
-use crate::support::fixtures::{PROJECT, project_path, secret, variable, with};
+use crate::support::fixtures::{
+    PROJECT, project, project_path, project_without_a_live_deployment, secret, variable, with,
+};
 use crate::support::{Reply, Sandbox, token};
 
 fn path() -> String {
@@ -10,6 +12,12 @@ fn path() -> String {
 }
 
 fn sandbox() -> Sandbox {
+    let sandbox = sandbox_without_the_project();
+    sandbox.get(&project_path(""), [Reply::ok(project())]);
+    sandbox
+}
+
+fn sandbox_without_the_project() -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.get(
         &path(),
@@ -224,4 +232,34 @@ fn an_assignment_in_the_projects_place_is_neither_sent_nor_repeated() {
         assert!(!output.transcript().contains("rahasia"));
     }
     assert!(sandbox.seen().is_empty());
+}
+
+/// `redeploy` refuses when nothing is live. `deploy` always works, so it is also
+/// the answer when the project cannot be read.
+#[test]
+fn a_change_recommends_deploy_when_nothing_is_live() {
+    for reply in [
+        Reply::ok(project_without_a_live_deployment(1)),
+        Reply::error(500, "Server Error").unchecked(),
+    ] {
+        let sandbox = sandbox_without_the_project();
+        sandbox
+            .get(&project_path(""), [reply])
+            .on(
+                "POST",
+                &path(),
+                [Reply::created(redeploy(secret(32, "API_KEY")))],
+            )
+            .on("DELETE", &format!("{}/30", path()), [Reply::empty()]);
+        for args in [
+            ["env", "set", PROJECT, "API_KEY=x"],
+            ["env", "unset", PROJECT, "APP_NAME"],
+        ] {
+            let output = sandbox.run(&args);
+            assert_eq!(output.exit, Some(0), "{}", output.transcript());
+            let command = format!("`sakala deploy {PROJECT}`");
+            assert!(output.stderr.contains(&command), "{}", output.stderr);
+            assert!(!output.stderr.contains("redeploy"), "{}", output.stderr);
+        }
+    }
 }

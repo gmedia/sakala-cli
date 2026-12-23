@@ -263,7 +263,35 @@ fn a_dead_server_is_retried_and_then_reported() {
     sandbox.env.insert("SAKALA_API_URL".into(), url);
     let output = sandbox.run(&["projects", "--json"]);
     assert_eq!((output.exit, output.sleeps.len()), (Some(1), 3));
-    assert_eq!(output.error_json()["error"]["code"], "NETWORK");
+    let error = &output.error_json()["error"];
+    assert_eq!(error["code"], "NETWORK");
+    assert_eq!(
+        error["message"],
+        "Tidak bisa terhubung ke server: koneksi ditolak."
+    );
+}
+
+#[test]
+fn a_server_that_hangs_up_is_explained_in_indonesian() {
+    let mut sandbox = Sandbox::new();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for connection in server.incoming() {
+            // The whole request first: closing with unread data is a reset.
+            std::io::BufReader::new(connection.unwrap())
+                .lines()
+                .take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty()))
+                .for_each(drop);
+        }
+    });
+    sandbox.env.insert("SAKALA_API_URL".into(), url);
+    let output = sandbox.run(&["projects"]);
+    assert_eq!(
+        output.stderr,
+        "Gagal: Tidak bisa terhubung ke server: koneksi terputus.\n"
+    );
 }
 
 #[test]

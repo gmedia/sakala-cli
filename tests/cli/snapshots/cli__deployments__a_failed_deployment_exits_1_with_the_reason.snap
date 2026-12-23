@@ -8,3 +8,4 @@ exit: 1
 Gagal: Deployment #13: Build gagal.
 npm run build keluar dengan kode 1
 Periksa log build, perbaiki, lalu deploy lagi.
+Baca log-nya dengan `sakala logs toko-kopi --build --deployment 13`.
