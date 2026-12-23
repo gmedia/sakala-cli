@@ -50,17 +50,6 @@ pub fn resolve(client: &Client<'_>, reference: &str) -> Result<String> {
         .ok_or_else(|| project_not_found(reference))
 }
 
-/// The command that brings changed settings and variables to the app. Only a
-/// project with something live can be redeployed.
-pub fn apply_command(has_live_deployment: bool, reference: &str) -> String {
-    let command = if has_live_deployment {
-        "redeploy"
-    } else {
-        "deploy"
-    };
-    format!("`sakala {command} {reference}`")
-}
-
 pub fn short_commit(sha: Option<&str>) -> String {
     sha.map_or_else(
         || "-".to_owned(),
@@ -178,8 +167,7 @@ pub fn status(app: &mut App<'_>, args: &ProjectArgs) -> Result<()> {
         app.ui.note(
             Tone::Warning,
             &format!(
-                "Ada perubahan yang berlaku setelah deploy berikutnya: {}.",
-                apply_command(project.active_deployment_id.is_some(), &reference)
+                "Ada perubahan yang berlaku setelah deploy ulang: `sakala redeploy {reference}`."
             ),
         )?;
     }

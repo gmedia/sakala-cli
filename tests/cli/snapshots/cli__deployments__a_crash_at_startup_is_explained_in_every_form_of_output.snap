@@ -13,4 +13,4 @@ Deployment #13 dibuat. Ctrl+C berhenti mengikuti; deployment tetap berjalan.
 Gagal: Deployment #13: Aplikasi berhenti sendiri sesaat setelah dijalankan.
 container exited with code 1
 Buka log deployment untuk melihat pesan terakhir sebelum aplikasi berhenti.
-Baca log-nya dengan `sakala logs toko-kopi --build --deployment 13`.
+Baca log-nya dengan `sakala logs toko-kopi --build --deployment 13` (butuh token dengan izin logs:read).

@@ -246,14 +246,18 @@ impl DeploymentFollow<'_> {
 /// What the agent puts in front of every line a running container prints.
 const RUNTIME_PREFIX: &str = "[runtime] ";
 
+/// Whether the app itself printed the line, not the agent or the build.
+pub fn is_app_line(line: &Value) -> bool {
+    line["message"]
+        .as_str()
+        .is_some_and(|message| message.starts_with(RUNTIME_PREFIX))
+}
+
 /// Whether a line of a deployment's log is about building it. The API sorts
 /// that out itself when asked for `source=build`; an older one ignores the
 /// parameter and sends the output of the app and its jobs along.
 pub fn is_build_line(line: &Value) -> bool {
-    line["process"].is_null()
-        && !line["message"]
-            .as_str()
-            .is_some_and(|message| message.starts_with(RUNTIME_PREFIX))
+    line["process"].is_null() && !is_app_line(line)
 }
 
 /// The API's name for lines of scheduled and one-off runs, which only a

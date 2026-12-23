@@ -412,8 +412,14 @@ fn report_result(
         if deployment.has_failed() {
             // Whatever goes wrong here must not hide the result.
             printed[APP_OUTPUT] =
-                follow::failed_app_output(client, &project.id, &deployment.id, None)
-                    .map_or(Value::Null, Value::from);
+                follow::failed_app_output(client, &project.id, &deployment.id, None).map_or(
+                    Value::Null,
+                    |mut lines| {
+                        // About a worker, the agent's own remarks come along.
+                        lines.retain(follow::is_app_line);
+                        lines.into()
+                    },
+                );
         }
         app.ui.json(&printed)?;
     }
@@ -435,7 +441,7 @@ fn report_result(
         _ => {
             let project = project.slug.as_deref().unwrap_or(&project.id);
             Err(failure_of(&deployment).hint(format!(
-                "Baca log-nya dengan {}.",
+                "Baca log-nya dengan {} (butuh token dengan izin logs:read).",
                 failure_log_command(project, number)
             )))
         }

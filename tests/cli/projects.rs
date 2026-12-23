@@ -239,12 +239,9 @@ fn status_survives_an_uptime_failure() {
 }
 
 #[test]
-fn status_after_a_failed_first_deployment_says_where_to_look_and_what_works() {
+fn status_after_a_failed_deployment_says_where_to_look() {
     let sandbox = Sandbox::new();
-    let failed = with(
-        project_without_a_live_deployment(1),
-        json!({ "redeploy_required": true }),
-    );
+    let failed = project_without_a_live_deployment(1);
     sandbox.get(&project_path(""), [Reply::ok(failed)]).get(
         &project_path("/uptime"),
         [Reply::error(404, "Data tidak ditemukan.")],

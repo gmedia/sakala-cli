@@ -426,17 +426,26 @@ fn socks_cause(text: &str) -> Option<&'static str> {
         | "unknown auth method"
         | "invalid username"
         | "invalid password" => "proxy menolak username atau password-nya",
-        "connection not allowed by ruleset" => "proxy tidak mengizinkan alamat ini",
+        "connection not allowed by ruleset"
+        | "request rejected because SOCKS server cannot connect to identd on the client"
+        | "request rejected because the client program and identd report different user-ids" => {
+            "proxy tidak mengizinkan koneksi ini"
+        }
         "general SOCKS server failure"
         | "request rejected or failed"
         | "network unreachable"
         | "host unreachable"
         | "connection refused"
-        | "TTL expired" => "proxy tidak bisa mencapai server",
+        | "TTL expired"
+        | "unknown error" => "proxy tidak bisa mencapai server",
         "invalid response version"
         | "invalid response code"
         | "invalid reserved byte"
         | "unsupported address type" => "jawaban proxy tidak dikenal",
+        "SOCKS4 does not support IPv6"
+        | "domain name too long"
+        | "command not supported"
+        | "address kind not supported" => "proxy tidak mendukung alamat server ini",
         _ => return None,
     })
 }
@@ -458,7 +467,7 @@ fn proxy_cause(reason: &str) -> String {
 /// server's certificate.
 fn tls_cause(text: &str) -> String {
     let Some(problem) = text.strip_prefix("invalid peer certificate: ") else {
-        return text.to_owned();
+        return format!("server tidak menjawab sebagai HTTPS yang dikenal ({text})");
     };
     let cause = if problem == "UnknownIssuer" {
         "penerbit sertifikat server tidak dikenal komputer ini"
@@ -677,6 +686,12 @@ mod tests {
             (
                 tls("invalid peer certificate: certificate expired: verification time 2 (UNIX)"),
                 "Koneksi aman ke server gagal: sertifikat server sudah kedaluwarsa.",
+                false,
+            ),
+            (
+                tls("received corrupt message of type InvalidContentType"),
+                "Koneksi aman ke server gagal: server tidak menjawab sebagai HTTPS yang dikenal \
+                 (received corrupt message of type InvalidContentType).",
                 false,
             ),
             (

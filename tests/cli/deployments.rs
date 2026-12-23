@@ -756,6 +756,10 @@ fn a_crash_at_startup_is_explained_in_every_form_of_output() {
     let sandbox = sandbox();
     let mut newest_first = crash_log();
     newest_first.reverse();
+    let silent_worker = vec![with(
+        build_line(3, "The application wrote no output before it failed."),
+        json!({ "process": "queue", "stream": "system" }),
+    )];
     let missing = json!({
         "message": "Token ini tidak punya izin logs:read.",
         "code": "TOKEN_SCOPE_MISSING",
@@ -780,6 +784,7 @@ fn a_crash_at_startup_is_explained_in_every_form_of_output() {
             [
                 Reply::new(200, cursor_page(crash_log(), None)),
                 Reply::new(200, cursor_page(newest_first, None)),
+                Reply::new(200, cursor_page(silent_worker, None)),
                 Reply::new(403, missing),
             ],
         );
@@ -794,6 +799,9 @@ fn a_crash_at_startup_is_explained_in_every_form_of_output() {
             json!({ "app_output": [crash_reason()] })
         )
     );
+    // The agent's remarks about a worker are not the worker's output.
+    let output = sandbox.run(&["deploy", PROJECT, "--json"]);
+    assert_eq!(output.json()["app_output"], json!([]));
     // Not readable is not the same as nothing said, and never hides the result.
     let output = sandbox.run(&["deploy", PROJECT, "--json"]);
     assert_eq!(output.exit, Some(1));
