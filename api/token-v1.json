@@ -1168,6 +1168,14 @@
                             "pattern": "^[a-z][a-z0-9-]*$",
                             "maxLength": 30
                         }
+                    },
+                    {
+                        "name": "source",
+                        "in": "query",
+                        "description": "`build` sends the build log alone, without what the app and its scheduled runs printed. All lines when absent.",
+                        "schema": {
+                            "$ref": "#/components/schemas/DeploymentLogSource"
+                        }
                     }
                 ],
                 "responses": {
@@ -3671,6 +3679,14 @@
                 ],
                 "title": "DeploymentLogResource"
             },
+            "DeploymentLogSource": {
+                "type": "string",
+                "description": "Which lines of a deployment's log a reader asks for. `build` is the build, the release command, and the deployment's own notices: not what a running container or a scheduled run printed.\n",
+                "enum": [
+                    "build"
+                ],
+                "title": "DeploymentLogSource"
+            },
             "DeploymentResource": {
                 "type": "object",
                 "properties": {
@@ -4208,6 +4224,10 @@
                     "name": {
                         "type": "string"
                     },
+                    "slug": {
+                        "type": "string",
+                        "description": "Unique across Sakala. The CLI shows it, and the token API's `slug` filter takes it."
+                    },
                     "repository_full_name": {
                         "type": [
                             "string",
@@ -4493,6 +4513,7 @@
                 "required": [
                     "id",
                     "name",
+                    "slug",
                     "repository_full_name",
                     "repository_source",
                     "github_installation_id",

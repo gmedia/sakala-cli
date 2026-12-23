@@ -1,6 +1,7 @@
 use insta::assert_snapshot;
 use serde_json::{Value, json};
 
+use crate::support::contract::Contract;
 use crate::support::fixtures::{PROJECT, project_path, secret, variable, with};
 use crate::support::{Reply, Sandbox, token};
 
@@ -54,6 +55,27 @@ fn get_refuses_secrets_and_unknown_names() {
             .transcript()
     );
     assert_eq!(sandbox.run(&["env", "get", "TIDAK_ADA"]).exit, Some(5));
+}
+
+#[test]
+fn an_invalid_name_gets_the_rule_and_is_not_sent_or_repeated() {
+    let sandbox = Sandbox::new();
+    let long = format!("{}=x", "A".repeat(129));
+    for assignment in ["1BURUK=x", "=x", "kecil=x", "PAKAI-STRIP=x", "É=x", &long] {
+        let output = sandbox.run(&["env", "set", PROJECT, assignment]);
+        assert_eq!(output.exit, Some(2), "{assignment}");
+        assert!(output.stderr.contains("tidak diawali angka"));
+        assert!(!output.stderr.contains("BURUK"));
+    }
+    assert!(sandbox.seen().is_empty());
+}
+
+/// The rule is written down in the CLI, so it has to follow the contract.
+#[test]
+fn the_rule_for_names_is_the_contracts() {
+    let key = Contract::load().schema("EnvironmentVariableRequest")["properties"]["key"].clone();
+    assert_eq!(key["pattern"], "^[A-Z_][A-Z0-9_]*$");
+    assert_eq!(key["maxLength"], 128);
 }
 
 #[test]

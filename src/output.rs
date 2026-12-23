@@ -4,16 +4,19 @@
 //! people is always cleaned ([`crate::text`]) and token-redacted here, so a
 //! command cannot forget it. Color is added after cleaning.
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::rc::Rc;
 
 use anstyle::{AnsiColor, Style};
 use comfy_table::{Table, presets};
 use serde_json::Value;
 
-use crate::error::{CliError, Result};
+use crate::error::{CliError, Result, code};
 use crate::{text, token};
 
-const CELL_MAX: usize = 60;
+/// A slug, at most 63 characters, has to fit whole: people copy it.
+const CELL_MAX: usize = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -38,13 +41,46 @@ impl Tone {
     }
 }
 
+/// Stderr, shared with the API client, which has something to say while a
+/// command waits for it.
+#[derive(Clone)]
+pub struct Notes<'a> {
+    err: Rc<RefCell<&'a mut dyn Write>>,
+    /// `--quiet` or `--json`.
+    silent: bool,
+    color: bool,
+}
+
+impl<'a> Notes<'a> {
+    pub fn new(err: &'a mut dyn Write, silent: bool, color: bool) -> Self {
+        Self {
+            err: Rc::new(RefCell::new(err)),
+            silent,
+            color,
+        }
+    }
+
+    /// One line about the result; nothing when silent.
+    pub fn note(&self, tone: Tone, raw: &str) -> Result<()> {
+        if self.silent {
+            return Ok(());
+        }
+        self.write(tone, &human(raw))
+    }
+
+    fn write(&self, tone: Tone, cleaned: &str) -> Result<()> {
+        let line = paint(tone, cleaned, self.color);
+        writeln!(self.err.borrow_mut(), "{line}")?;
+        Ok(())
+    }
+}
+
 pub struct Ui<'a> {
     pub out: &'a mut dyn Write,
-    pub err: &'a mut dyn Write,
+    pub notes: Notes<'a>,
     pub json: bool,
     pub quiet: bool,
     pub color_out: bool,
-    pub color_err: bool,
 }
 
 fn paint(tone: Tone, cleaned: &str, color: bool) -> String {
@@ -71,25 +107,20 @@ impl Ui<'_> {
 
     /// One line about the result, on stderr; silent with `--quiet` or `--json`.
     pub fn note(&mut self, tone: Tone, raw: &str) -> Result<()> {
-        if self.quiet || self.json {
-            return Ok(());
-        }
-        writeln!(self.err, "{}", paint(tone, &human(raw), self.color_err))?;
-        Ok(())
+        self.notes.note(tone, raw)
     }
 
     /// A warning the user has to see even with `--quiet`; on stderr.
     pub fn warn(&mut self, raw: &str) -> Result<()> {
         let text = format!("Peringatan: {}", human(raw));
-        writeln!(self.err, "{}", paint(Tone::Warning, &text, self.color_err))?;
-        Ok(())
+        self.notes.write(Tone::Warning, &text)
     }
 
     /// A question, on stderr, with the cursor left on the same line.
     pub fn ask(&mut self, raw: &str) -> Result<()> {
-        write!(self.err, "{} ", human(raw))?;
-        self.err.flush()?;
-        Ok(())
+        let mut err = self.notes.err.borrow_mut();
+        write!(err, "{} ", human(raw))?;
+        Ok(err.flush()?)
     }
 
     pub fn table(&mut self, headers: &[&str], rows: &[Vec<String>]) -> Result<()> {
@@ -146,13 +177,17 @@ impl Ui<'_> {
     pub fn error(&mut self, error: &CliError) -> Result<()> {
         if self.json {
             let json = token::redact(&error.to_json().to_string()).into_owned();
-            writeln!(self.err, "{}", text::json_safe(&json))?;
-            return Ok(());
+            return self.notes.write(Tone::Plain, &text::json_safe(&json));
         }
-        let message = format!("Gagal: {}", human(&error.message));
-        writeln!(self.err, "{}", paint(Tone::Bad, &message, self.color_err))?;
+        let message = human(&error.message);
+        if error.has_code(code::CANCELLED) {
+            // The user said no, and got what they asked for.
+            self.notes.write(Tone::Plain, &message)?;
+        } else {
+            self.notes.write(Tone::Bad, &format!("Gagal: {message}"))?;
+        }
         for hint in &error.hints {
-            writeln!(self.err, "{}", human(hint))?;
+            self.notes.write(Tone::Plain, &human(hint))?;
         }
         Ok(())
     }

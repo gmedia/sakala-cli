@@ -23,6 +23,10 @@ impl Contract {
         }
     }
 
+    pub fn schema(&self, name: &str) -> &Value {
+        &self.spec["components"]["schemas"][name]
+    }
+
     fn resolve<'a>(&'a self, value: &'a Value) -> &'a Value {
         match value["$ref"].as_str() {
             Some(reference) => self

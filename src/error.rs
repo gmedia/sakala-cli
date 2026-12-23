@@ -30,6 +30,8 @@ impl Exit {
 /// `code` values this CLI sets itself, next to the ones the API sends.
 pub mod code {
     pub const USAGE: &str = "USAGE";
+    /// A question was answered with no.
+    pub const CANCELLED: &str = "CANCELLED";
     pub const NOT_LOGGED_IN: &str = "NOT_LOGGED_IN";
     pub const TOKEN_FORMAT: &str = "TOKEN_FORMAT";
     pub const CONFIG: &str = "CONFIG";

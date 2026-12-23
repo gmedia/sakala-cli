@@ -173,7 +173,7 @@ fn following_shows_each_line_once_even_when_it_arrives_late() {
 #[test]
 fn runtime_logs_turned_off_and_too_broad_searches_are_explained() {
     let sandbox = Sandbox::new();
-    sandbox.get(
+    sandbox.get(&project_path(""), [Reply::ok(project())]).get(
         &runtime(),
         [
             Reply::error(404, "Data tidak ditemukan."),
@@ -216,6 +216,103 @@ fn build_logs_of_the_latest_deployment() {
     );
     assert!(ci < build);
     assert_eq!(sandbox.seen()[1].query["order"], "desc");
+    assert_eq!(sandbox.seen()[1].query["source"], "build");
+}
+
+fn printed_by_the_app(sequence: i64) -> Value {
+    build_line(sequence, &format!("[runtime] tik {sequence}"))
+}
+
+/// An API that does not know `source` answers with everything.
+#[test]
+fn an_older_api_does_not_bury_the_build_log_under_the_app() {
+    let sandbox = Sandbox::new();
+    let job = with(build_line(204, "laporan"), json!({ "process": "job" }));
+    let worker = with(printed_by_the_app(203), json!({ "process": "worker" }));
+    let chatty = |from: i64, to: i64| (from..=to).rev().map(printed_by_the_app);
+    sandbox.get(&project_path(""), [Reply::ok(project())]).get(
+        &deployment_path(12, "/logs"),
+        [
+            Reply::new(
+                200,
+                cursor_page(vec![printed_by_the_app(205), job, worker], Some("a")),
+            ),
+            Reply::new(200, cursor_page(chatty(5, 202).collect(), Some("b"))),
+            Reply::new(
+                200,
+                cursor_page(
+                    vec![
+                        printed_by_the_app(4),
+                        build_line(3, "[docker-run] 9df2"),
+                        build_line(2, "npm run build"),
+                        build_line(1, "npm ci"),
+                    ],
+                    None,
+                ),
+            ),
+        ],
+    );
+    let output = sandbox.run(&["logs", PROJECT, "--build", "-n", "3", "--json"]);
+    let lines = output.json();
+    let shown: Vec<_> = lines.as_array().unwrap().iter().collect();
+    assert_eq!(shown.len(), 3, "{}", output.transcript());
+    assert_eq!(shown[0]["message"], "npm ci");
+    assert_eq!(shown[2]["message"], "[docker-run] 9df2");
+    // As large as allowed: the build can be far behind the app.
+    let sizes: Vec<_> = sandbox
+        .seen_on("GET", &deployment_path(12, "/logs"))
+        .iter()
+        .map(|seen| seen.query["per_page"].clone())
+        .collect();
+    assert_eq!(sizes, ["200", "200", "200"]);
+}
+
+#[test]
+fn following_a_build_leaves_out_the_app_on_an_older_api() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .get(&project_path(""), [Reply::ok(project())])
+        .get(&deployment_path(12, ""), [Reply::ok(live_deployment(12))])
+        .get(
+            &deployment_path(12, "/logs"),
+            [Reply::new(
+                200,
+                cursor_page(
+                    vec![
+                        build_line(1, "npm ci"),
+                        printed_by_the_app(2),
+                        build_line(3, "selesai"),
+                    ],
+                    None,
+                ),
+            )],
+        );
+    let output = sandbox.run(&["logs", PROJECT, "--build", "-f", "--json"]);
+    assert_eq!(messages(&output.stdout), [r#""npm ci""#, r#""selesai""#]);
+    let query = &sandbox.seen_on("GET", &deployment_path(12, "/logs"))[0].query;
+    assert_eq!(query["source"], "build");
+}
+
+/// Asked for by name, a process is what the user wants to read.
+#[test]
+fn build_logs_of_one_process_are_not_filtered_again() {
+    let sandbox = Sandbox::new();
+    let job = with(
+        build_line(9, "laporan terkirim"),
+        json!({ "process": "job" }),
+    );
+    sandbox.get(&project_path(""), [Reply::ok(project())]).get(
+        &deployment_path(12, "/logs"),
+        [Reply::new(200, cursor_page(vec![job], None))],
+    );
+    let output = sandbox.run(&["logs", PROJECT, "--build", "--process", "job"]);
+    assert!(output.stdout.contains("laporan terkirim"));
+    let query = &sandbox.seen_on("GET", &deployment_path(12, "/logs"))[0].query;
+    assert_eq!(query["process"], "job");
+    assert!(!query.contains_key("source"));
+    sandbox.run(&["logs", PROJECT, "--build", "--process", "web"]);
+    let query = &sandbox.seen_on("GET", &deployment_path(12, "/logs"))[1].query;
+    assert_eq!(query["source"], "build");
 }
 
 #[test]

@@ -44,7 +44,7 @@ fn help_is_in_indonesian() {
 fn usage_errors_exit_2_in_indonesian() {
     let sandbox = Sandbox::logged_out();
     let errors: Vec<_> = [
-        &[][..],
+        &["--no-color"][..],
         &["terbang"],
         &["deploy", "x", "--cepat"],
         &["deploy", "x", "--commit", "zzz"],
@@ -62,6 +62,16 @@ fn usage_errors_exit_2_in_indonesian() {
     })
     .collect();
     assert_snapshot!(errors.join("\n"));
+}
+
+#[test]
+fn without_a_command_the_help_is_shown() {
+    let sandbox = Sandbox::logged_out();
+    for (args, help) in [(&[][..], &["--help"][..]), (&["env"], &["env", "--help"])] {
+        let output = sandbox.run(args);
+        assert_eq!((output.exit, output.stderr.as_str()), (Some(0), ""));
+        assert_eq!(output.stdout, sandbox.run(help).stdout);
+    }
 }
 
 #[test]
@@ -96,6 +106,9 @@ fn version_and_completion() {
         sandbox.run(&["version"]).stdout,
         format!("sakala {version}\n")
     );
+    for flag in ["--version", "-V"] {
+        assert_eq!(sandbox.run(&[flag]).stdout, format!("sakala {version}\n"));
+    }
     assert_eq!(
         sandbox.run(&["version", "--json"]).json()["version"],
         version

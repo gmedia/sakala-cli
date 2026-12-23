@@ -130,6 +130,8 @@ pub struct DeploymentFollow<'a> {
     pub project: &'a str,
     pub deployment: &'a str,
     pub process: Option<&'a str>,
+    /// Leave out what the running app prints.
+    pub build_only: bool,
     pub events: bool,
     pub logs: LogAccess,
     pub interval: Duration,
@@ -211,11 +213,21 @@ impl DeploymentFollow<'_> {
                     client.deployment_logs(
                         self.project,
                         self.deployment,
-                        build_log_filter("asc", LOG_LINES_PER_PAGE, self.process),
+                        deployment_log_filter(
+                            "asc",
+                            LOG_LINES_PER_PAGE,
+                            self.process,
+                            self.build_only,
+                        ),
                         cursor,
                     )
                 },
-                |line| on(Progress::Log(line)),
+                |line| {
+                    if self.build_only && !is_build_line(line) {
+                        return Ok(());
+                    }
+                    on(Progress::Log(line))
+                },
             );
             match outcome {
                 Err(error)
@@ -231,33 +243,51 @@ impl DeploymentFollow<'_> {
     }
 }
 
-pub fn build_log_filter(
+/// What the agent puts in front of every line a running container prints.
+const RUNTIME_PREFIX: &str = "[runtime] ";
+
+/// Whether a line of a deployment's log is about building it. The API sorts
+/// that out itself when asked for `source=build`; an older one ignores the
+/// parameter and sends the output of the app and its jobs along.
+pub fn is_build_line(line: &Value) -> bool {
+    line["process"].is_null()
+        && !line["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(RUNTIME_PREFIX))
+}
+
+pub fn deployment_log_filter(
     order: &str,
     per_page: usize,
     process: Option<&str>,
+    build_only: bool,
 ) -> Vec<(&'static str, String)> {
     let mut filter = vec![
         ("order", order.to_owned()),
         ("per_page", per_page.to_string()),
     ];
     filter.extend(process.map(|process| ("process", process.to_owned())));
+    if build_only {
+        filter.push(("source", "build".to_owned()));
+    }
     filter
 }
 
-/// Reads newest-first pages until `limit` lines are there; returns them oldest
-/// first, and whether older ones were left out.
+/// Reads newest-first pages until `limit` lines that `keep` accepts are there;
+/// returns them oldest first, and whether older ones were left out.
 pub fn newest(
     limit: usize,
+    per_page: usize,
+    keep: impl Fn(&Value) -> bool,
     fetch: impl Fn(usize, Option<&str>) -> Result<CursorPage>,
 ) -> Result<(Vec<Value>, bool, Value)> {
-    let per_page = limit.min(LOG_LINES_PER_PAGE);
     let mut lines = Vec::new();
     let mut cursor: Option<String> = None;
     let mut first_meta = None;
     let more = loop {
         let page = fetch(per_page, cursor.as_deref())?;
         first_meta.get_or_insert(page.meta);
-        lines.extend(page.items);
+        lines.extend(page.items.into_iter().filter(&keep));
         if lines.len() >= limit {
             break lines.len() > limit || page.next_cursor.is_some();
         }

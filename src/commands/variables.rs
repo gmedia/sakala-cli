@@ -15,6 +15,17 @@ use crate::text;
 /// the machine can see and the shell keeps in its history.
 const FROM_STDIN: &str = "-";
 
+/// The rule of the contract, `^[A-Z_][A-Z0-9_]*$`.
+const NAME_MAX_LENGTH: usize = 128;
+
+fn is_variable_name(raw: &str) -> bool {
+    (1..=NAME_MAX_LENGTH).contains(&raw.len())
+        && !raw.starts_with(|first: char| first.is_ascii_digit())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
 pub fn list(app: &mut App<'_>, args: &ProjectArgs) -> Result<()> {
     let reference = app.project_reference(args.project.as_deref())?;
     let client = app.connect()?;
@@ -102,6 +113,13 @@ pub fn set(app: &mut App<'_>, args: &EnvSetArgs) -> Result<()> {
         return Err(CliError::usage("Tulis variabelnya sebagai KEY=VALUE.")
             .hint("Untuk secret, pakai KEY=- supaya nilainya dibaca dari stdin."));
     };
+    if !is_variable_name(key) {
+        // Not repeated either: it can be a piece of a value.
+        return Err(CliError::usage("Nama variabel tidak valid.").hint(format!(
+            "Pakai huruf besar A-Z, angka, dan `_`, tidak diawali angka, paling panjang \
+             {NAME_MAX_LENGTH} karakter. Contoh: DATABASE_URL"
+        )));
+    }
     let value = if value == FROM_STDIN {
         read_value(app, key)?
     } else {

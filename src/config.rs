@@ -31,6 +31,9 @@ pub struct Profile {
     pub api_url: String,
     pub token: Token,
     pub workspace: Workspace,
+    /// Tells how long the token was made for; missing in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
     pub expires_at: String,
 }
 
@@ -214,6 +217,7 @@ mod tests {
                     id: "w".to_owned(),
                     name: "Toko Kopi".to_owned(),
                 },
+                created_at: None,
                 expires_at: "2027-01-21T03:00:00+00:00".to_owned(),
             },
         );

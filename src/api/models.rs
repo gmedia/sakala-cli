@@ -27,6 +27,8 @@ pub struct CurrentToken {
     pub inactive_scopes: Vec<String>,
     pub workspace: TokenWorkspace,
     pub user: TokenUser,
+    #[serde(default)]
+    pub created_at: Option<String>,
     pub expires_at: String,
 }
 
@@ -43,11 +45,13 @@ pub struct TokenUser {
     pub name: String,
 }
 
-/// A project as in the list and in the detail. The list has no `slug`.
+/// A project as in the list and in the detail.
 #[derive(Debug, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
+    /// Missing in the list of an older API.
+    pub slug: Option<String>,
     pub branch: String,
     pub public_url: String,
     pub runtime_status: String,
@@ -58,6 +62,8 @@ pub struct Project {
     pub active_deployment_id: Option<String>,
     #[serde(default)]
     pub redeploy_required: bool,
+    #[serde(default)]
+    pub auto_deploy: bool,
     #[serde(default)]
     pub auto_deploy_pause: Option<Value>,
     pub last_deployed_at: Option<String>,
@@ -133,8 +139,11 @@ impl Deployment {
 
 #[derive(Debug, Deserialize)]
 pub struct DeploymentEvent {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
     pub level: String,
     pub message: String,
+    pub metadata: Option<Value>,
 }
 
 /// A build log line or a runtime log line.

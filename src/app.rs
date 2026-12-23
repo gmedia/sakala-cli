@@ -13,7 +13,7 @@ use crate::cli::GlobalArgs;
 use crate::clock::Clock;
 use crate::config::{self, Config, ConfigStore};
 use crate::error::{CliError, Exit, Result, code};
-use crate::output::{Tone, Ui};
+use crate::output::{Notes, Tone, Ui};
 use crate::token::Token;
 
 pub mod env {
@@ -24,8 +24,13 @@ pub mod env {
     pub const CONFIG_DIR: &str = "SAKALA_CONFIG_DIR";
 }
 
-const EXPIRY_WARNING_DAYS: i64 = 7;
 const HOURS_PER_DAY: i64 = 24;
+/// A token is about to expire when a fifth of its lifetime is left, and never
+/// earlier than this: a token made for a week must not be nagged about all week.
+const EXPIRY_WARNING: SignedDuration = SignedDuration::from_hours(7 * HOURS_PER_DAY);
+const EXPIRY_WARNING_SHARE: i32 = 5;
+/// Up to here, hours say more than days.
+const HOURS_SPOKEN: i64 = 48;
 
 /// Everything that belongs to the process, so tests can run the whole CLI
 /// without one.
@@ -63,11 +68,14 @@ impl<'a> App<'a> {
         Self {
             ui: Ui {
                 out: host.stdout,
-                err: host.stderr,
+                notes: Notes::new(
+                    host.stderr,
+                    global.quiet || global.json,
+                    host.color_err && !global.no_color,
+                ),
                 json: global.json,
                 quiet: global.quiet,
                 color_out: host.color_out && !global.no_color,
-                color_err: host.color_err && !global.no_color,
             },
             env: host.env,
             stdin: host.stdin,
@@ -145,7 +153,7 @@ impl<'a> App<'a> {
                 Some(url) => url,
                 None => ApiUrl::parse(DEFAULT_API_URL)?,
             };
-            return Ok(Client::new(base, token, self.clock));
+            return Ok(self.client(base, token));
         }
 
         let store = self.store()?;
@@ -172,8 +180,12 @@ impl<'a> App<'a> {
             ))
             .hint("Login ke server itu dengan `sakala login --profile NAMA --api-url URL`."));
         }
-        self.warn_about_expiry(&profile.expires_at)?;
-        Ok(Client::new(saved, profile.token.clone(), self.clock))
+        self.warn_about_expiry(profile.created_at.as_deref(), &profile.expires_at)?;
+        Ok(self.client(saved, profile.token.clone()))
+    }
+
+    pub fn client(&self, base: ApiUrl, token: Token) -> Client<'a> {
+        Client::new(base, token, self.clock, self.ui.notes.clone())
     }
 
     pub fn warn_about_exposed_config(&mut self, store: &ConfigStore) -> Result<()> {
@@ -186,17 +198,28 @@ impl<'a> App<'a> {
         Ok(())
     }
 
-    pub fn warn_about_expiry(&mut self, expires_at: &str) -> Result<()> {
+    pub fn warn_about_expiry(&mut self, created_at: Option<&str>, expires_at: &str) -> Result<()> {
         let Ok(expires_at) = expires_at.parse::<Timestamp>() else {
             return Ok(());
         };
         let left = expires_at.duration_since(self.clock.now());
-        let limit = SignedDuration::from_hours(EXPIRY_WARNING_DAYS * HOURS_PER_DAY);
+        let limit = created_at
+            .and_then(|at| at.parse::<Timestamp>().ok())
+            .map_or(EXPIRY_WARNING, |created_at| {
+                EXPIRY_WARNING.min(expires_at.duration_since(created_at) / EXPIRY_WARNING_SHARE)
+            });
         if left.is_negative() || left > limit {
             return Ok(());
         }
+        let hours = left.as_hours();
+        let left = match hours {
+            0 => "kurang dari satu jam lagi".to_owned(),
+            1..=HOURS_SPOKEN => format!("{hours} jam lagi"),
+            _ => format!("{} hari lagi", hours / HOURS_PER_DAY),
+        };
         let text = format!(
-            "Token berakhir {}. Buat ulang di Console, lalu jalankan `sakala login`.",
+            "Token hanya berlaku sampai {} ({left}). Buat ulang di Console, lalu jalankan \
+             `sakala login` atau ganti SAKALA_TOKEN.",
             self.local_time(&expires_at.to_string())
         );
         self.ui.note(Tone::Warning, &text)

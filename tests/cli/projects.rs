@@ -24,7 +24,7 @@ fn projects_reads_every_page_and_drops_repeats() {
     let sandbox = Sandbox::new();
     let second = with(
         listed_project(),
-        json!({ "id": OTHER, "name": "Blog", "runtime_status": "sleeping", "last_deployed_at": null }),
+        json!({ "id": OTHER, "name": "Blog", "slug": "blog", "runtime_status": "sleeping", "last_deployed_at": null }),
     );
     sandbox.get(
         "/projects",
@@ -40,6 +40,72 @@ fn projects_reads_every_page_and_drops_repeats() {
         sandbox.run(&["projects", "--json"]).json(),
         json!([listed_project(), second])
     );
+}
+
+#[test]
+fn a_long_slug_is_whole_and_a_missing_one_leaves_no_column() {
+    let sandbox = Sandbox::new();
+    let longest = "a".repeat(63);
+    let long = with(listed_project(), json!({ "slug": longest }));
+    let mut older = listed_project();
+    older.as_object_mut().unwrap().remove("slug");
+    sandbox.get(
+        "/projects",
+        [
+            Reply::new(200, page(vec![long], 1, 1)),
+            Reply::new(200, page(vec![older], 1, 1)).unchecked(),
+        ],
+    );
+    assert!(sandbox.run(&["projects"]).stdout.contains(&longest));
+    let output = sandbox.run(&["projects"]);
+    assert_eq!(output.exit, Some(0));
+    assert!(!output.stdout.contains("SLUG"), "{}", output.stdout);
+}
+
+#[test]
+fn a_slug_is_found_however_it_is_typed() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .get(
+            "/projects",
+            [Reply::new(200, page(vec![listed_project()], 1, 1))],
+        )
+        .get(&project_path(""), [Reply::ok(project())])
+        .get(
+            &project_path("/uptime"),
+            [Reply::error(404, "Data tidak ditemukan.")],
+        );
+    assert_eq!(sandbox.run(&["status", "Toko-Kopi"]).exit, Some(0));
+    assert_eq!(sandbox.seen()[0].query["slug"], "toko-kopi");
+}
+
+#[test]
+fn an_unknown_id_is_named_in_every_command() {
+    let sandbox = Sandbox::new();
+    let missing = || [Reply::error(404, "Data tidak ditemukan.")];
+    for path in [
+        "",
+        "/deployments",
+        "/runtime-logs",
+        "/environment-variables",
+    ] {
+        sandbox.get(&project_path(path), missing());
+    }
+    for args in [
+        &["status", PROJECT][..],
+        &["deployments", PROJECT],
+        &["logs", PROJECT],
+        &["env", "list", PROJECT],
+        &["deploy", PROJECT],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.exit, Some(5), "{args:?}");
+        assert!(output.stderr.contains(PROJECT), "{}", output.stderr);
+        assert!(output.stderr.contains("`sakala projects`"));
+    }
+    let error = &sandbox.run(&["status", PROJECT, "--json"]).error_json()["error"];
+    assert_eq!(error["code"], "PROJECT_NOT_FOUND");
+    assert_eq!(error["http_status"], 404);
 }
 
 #[test]
@@ -90,6 +156,8 @@ fn status_works_by_id_from_the_environment_and_without_uptime() {
     let output = sandbox.run(&["status"]);
     assert_eq!(output.exit, Some(0), "{}", output.transcript());
     assert!(!output.stdout.contains("Uptime"));
+    // The project once, uptime once.
+    assert_eq!(sandbox.seen().len(), 2);
 }
 
 #[test]

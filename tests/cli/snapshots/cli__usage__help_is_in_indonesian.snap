@@ -27,6 +27,7 @@ Opsi umum:
       --api-url <URL>   Alamat API Sakala
   -q, --quiet           Hanya cetak hasil, tanpa keterangan
       --no-color        Jangan pakai warna
+  -V, --version         Tampilkan versi CLI
   -h, --help            Tampilkan bantuan
 
 Variabel lingkungan:

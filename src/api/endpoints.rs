@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use super::client::{Client, Request};
-use crate::error::{CliError, Result, code};
+use crate::error::{CliError, Exit, Result, code};
 
 /// Page sizes: the contract's maximum per endpoint.
 const PROJECTS_PER_PAGE: u32 = 50;
@@ -35,6 +35,16 @@ fn list(body: Value) -> Result<Vec<Value>> {
     }
 }
 
+/// `reference` is a slug or an ID.
+pub fn project_not_found(reference: &str) -> CliError {
+    CliError::new(
+        Exit::NotFound,
+        code::PROJECT_NOT_FOUND,
+        format!("Project `{reference}` tidak ada di workspace token ini."),
+    )
+    .hint("Lihat daftarnya dengan `sakala projects`.")
+}
+
 fn malformed() -> CliError {
     CliError::failure(code::UNEXPECTED_RESPONSE, "Jawaban API tidak lengkap.")
 }
@@ -55,7 +65,28 @@ fn last_page(body: &Value) -> u64 {
 
 impl Client<'_> {
     fn get(&self, segments: &[&str], query: Query) -> Result<Value> {
-        self.send(&Request::new(Method::GET, segments).query(&query))
+        self.call(&Request::new(Method::GET, segments).query(&query))
+    }
+
+    /// Sends a request; when it finds nothing because its project does not
+    /// exist, the error says so.
+    fn call(&self, request: &Request<'_>) -> Result<Value> {
+        self.send(request).map_err(|error| {
+            let ["projects", project, rest @ ..] = request.segments() else {
+                return error;
+            };
+            if error.exit != Exit::NotFound || error.code.is_some() {
+                return error;
+            }
+            let is_missing = rest.is_empty()
+                || matches!(self.project(project), Err(error) if error.has_code(code::PROJECT_NOT_FOUND));
+            if !is_missing {
+                return error;
+            }
+            let mut missing = project_not_found(project);
+            missing.http_status = error.http_status;
+            missing
+        })
     }
 
     pub fn current_token(&self) -> Result<Value> {
@@ -103,8 +134,11 @@ impl Client<'_> {
         data(self.get(&["projects", project], Vec::new())?)
     }
 
+    /// Not found when the server has uptime turned off; the project itself was
+    /// read before, so there is no need to look for it again.
     pub fn uptime(&self, project: &str) -> Result<Value> {
-        data(self.get(&["projects", project, "uptime"], Vec::new())?)
+        let segments = ["projects", project, "uptime"];
+        data(self.send(&Request::new(Method::GET, &segments))?)
     }
 
     /// Deployments newest first, page by page, until `visit` returns `false`.
@@ -205,7 +239,7 @@ impl Client<'_> {
             body.insert("force_build".to_owned(), true.into());
         }
         data(
-            self.send(
+            self.call(
                 &Request::new(Method::POST, &["projects", project, "deployments"])
                     .body(Value::Object(body))
                     .idempotency_key(idempotency_key),
@@ -220,7 +254,7 @@ impl Client<'_> {
         idempotency_key: &str,
     ) -> Result<Value> {
         let segments = ["projects", project, "deployments", deployment, "rollback"];
-        data(self.send(&Request::new(Method::POST, &segments).idempotency_key(idempotency_key))?)
+        data(self.call(&Request::new(Method::POST, &segments).idempotency_key(idempotency_key))?)
     }
 
     pub fn variables(&self, project: &str) -> Result<Vec<Value>> {
@@ -239,7 +273,7 @@ impl Client<'_> {
             body["is_secret"] = is_secret.into();
         }
         let segments = ["projects", project, "environment-variables"];
-        data(self.send(&Request::new(Method::POST, &segments).body(body))?)
+        data(self.call(&Request::new(Method::POST, &segments).body(body))?)
     }
 
     pub fn update_variable(
@@ -255,13 +289,13 @@ impl Client<'_> {
         }
         let id = id.to_string();
         let segments = ["projects", project, "environment-variables", &id];
-        data(self.send(&Request::new(Method::PATCH, &segments).body(body))?)
+        data(self.call(&Request::new(Method::PATCH, &segments).body(body))?)
     }
 
     pub fn delete_variable(&self, project: &str, id: i64) -> Result<()> {
         let id = id.to_string();
         let segments = ["projects", project, "environment-variables", &id];
-        self.send(&Request::new(Method::DELETE, &segments))?;
+        self.call(&Request::new(Method::DELETE, &segments))?;
         Ok(())
     }
 }

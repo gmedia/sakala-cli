@@ -84,3 +84,74 @@ pub fn role(role: &str) -> &str {
         other => other,
     }
 }
+
+/// How an event of a deployment is shown.
+pub enum EventText {
+    /// Its stage is already on screen as the status, or it is the agent's own
+    /// bookkeeping.
+    Covered,
+    Known(&'static str),
+    /// Shown as the API sent it.
+    Unknown,
+}
+
+pub fn event(kind: &str) -> EventText {
+    EventText::Known(match kind {
+        "command.claimed"
+        | "deployment.resources.resolved"
+        | "deployment.timeouts.resolved"
+        | "deployment.checkout.started"
+        | "deployment.analysis.started"
+        | "deployment.build.started"
+        | "deployment.container.started"
+        | "deployment.health.started"
+        | "deployment.route.started"
+        | "deployment.runtime.ready"
+        | "deployment.queued"
+        | "deployment.cloning"
+        | "deployment.analyzing"
+        | "deployment.building"
+        | "deployment.deploying"
+        | "deployment.routing"
+        | "deployment.health_checking"
+        | "deployment.succeeded"
+        | "deployment.failed"
+        | "deployment.cancelled" => return EventText::Covered,
+        "deployment.image.reused" => "Memakai image deployment sebelumnya, tanpa build.",
+        "deployment.image.reuse_skipped" => {
+            "Image deployment sebelumnya tidak bisa dipakai lagi, jadi image dibuild ulang."
+        }
+        "deployment.images.retained" => {
+            "Image lama belum bisa dihapus sekarang; nanti dihapus otomatis."
+        }
+        "deployment.workspace.detected" => {
+            "Root directory adalah paket workspace JavaScript, jadi build dimulai dari root workspace."
+        }
+        "deployment.release.started" => "Menjalankan perintah rilis sebelum versi baru menyala.",
+        "deployment.release.completed" => "Perintah rilis selesai.",
+        "deployment.static_files.served" => "Disajikan sebagai file statis, tanpa container.",
+        "deployment.static_files.skipped" => "Dijalankan sebagai container, bukan file statis.",
+        "deployment.processes.ignored" => {
+            "Daftar worker deployment ini tidak bisa dibaca; hanya proses web yang jalan."
+        }
+        _ => return EventText::Unknown,
+    })
+}
+
+/// The API writes these into the log when it changes the status itself. Lines
+/// of the build never look like this: the agent puts `[phase] ` before each.
+pub fn is_status_sentence(message: &str) -> bool {
+    matches!(
+        message,
+        "Deployment is queued."
+            | "Cloning the repository."
+            | "Analyzing the codebase."
+            | "Building the application."
+            | "Deploying the application."
+            | "Configuring routing."
+            | "Performing health checks."
+            | "Deployment succeeded."
+            | "Deployment failed."
+            | "Deployment was cancelled."
+    )
+}

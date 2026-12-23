@@ -308,7 +308,18 @@ fn parse_count<const MAX: u16>(raw: &str) -> Result<u16, String> {
 
 /// The command tree with Indonesian help throughout.
 pub fn command() -> Command {
-    localize(Cli::command())
+    // On the root only, next to the `version` command.
+    let version = clap::Arg::new("version")
+        .short('V')
+        .long("version")
+        .help("Tampilkan versi CLI")
+        .help_heading("Opsi umum")
+        .action(clap::ArgAction::Version);
+    localize(
+        Cli::command()
+            .version(env!("CARGO_PKG_VERSION"))
+            .arg(version),
+    )
 }
 
 fn localize(command: Command) -> Command {
@@ -367,9 +378,7 @@ pub fn usage_error(error: &clap::Error) -> CliError {
             "Perintah `{}` tidak dikenal.",
             context(ContextKind::InvalidSubcommand)
         ),
-        ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-            "Perintahnya belum ditulis.".to_owned()
-        }
+        ErrorKind::MissingSubcommand => "Perintahnya belum ditulis.".to_owned(),
         ErrorKind::MissingRequiredArgument => format!("Argumen belum lengkap: {argument}."),
         ErrorKind::ArgumentConflict => format!(
             "`{argument}` tidak bisa dipakai bersama `{}`.",
